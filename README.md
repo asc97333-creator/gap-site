@@ -138,6 +138,6 @@ python -m unittest tests.test_analyze
 2. Edit code에서 기본 코드를 지우고 `proxy/worker.js` 내용을 붙여 넣은 뒤 Deploy 합니다.
 3. 나온 주소(`https://이름.계정.workers.dev`)를 `docs/config.js`의 `window.GAP_PROXY = "";` 따옴표 안에 넣고 커밋합니다.
 
-주소를 넣으면 MEXC, BingX, KuCoin, HTX, Aevo, Extended, Backpack, edgeX, 업비트, 코인원, 코빗, 고팍스와 야후 시세 줄을 중계로 부르고, 나머지는 바로 부르다가 막힐 때만 중계를 씁니다. 중계가 닿지 않으면 바로 부르는 방식으로 돌아갑니다. Cloudflare 무료 요금제는 하루 10만 요청이라, 시장마다 따로 부르는 Aevo·edgeX는 15분마다, 야후 시세 줄은 5분마다만 새로 받습니다. Drift는 옛 시세 호스트가 문을 닫아 중계로도 살릴 수 없습니다.
+주소를 넣으면 MEXC, BingX, HTX, Aevo, Extended, Backpack, edgeX, 업비트, 코인원과 야후 시세 줄을 중계로 부르고, 나머지는 바로 부르다가 막힐 때만 중계를 씁니다. 중계가 닿지 않으면 바로 부르는 방식으로 돌아갑니다. Cloudflare 무료 요금제는 하루 10만 요청이라, 시장마다 따로 부르는 Aevo·edgeX는 15분마다, 야후 시세 줄은 5분마다만 새로 받습니다. 웹사이트(`docs/`)에서는 중계로도 살릴 수 없는 KuCoin(Cloudflare 쪽 429), 코빗(403), 고팍스(체결이 수 주 전), Drift(호스트 닫힘)를 빼고 21곳만 수집합니다. 파이썬 모니터는 그대로입니다.
 - 코인별 차트 이력은 그 브라우저의 localStorage에만 쌓입니다. 탭을 닫으면 수집도 멈춥니다.
 - 계산 규칙이 파이썬과 같은지는 같은 가짜 응답을 두 쪽에 넣어 비교해 확인했습니다.

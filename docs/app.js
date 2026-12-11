@@ -43,7 +43,7 @@ S.kimpDom = localStorage.getItem("gap-kimp-dom") || "Upbit";
 S.kimpOvs = localStorage.getItem("gap-kimp-ovs") || "Binance";
 // 이 화면에서 직접 고른 쪽은 자동으로 바꾸지 않습니다.
 S.kimpPicked = { dom: false, ovs: false };
-if (!["Upbit", "Bithumb", "Coinone", "Korbit"].includes(S.kimpDom)) S.kimpDom = "Upbit";
+if (!["Upbit", "Bithumb", "Coinone"].includes(S.kimpDom)) S.kimpDom = "Upbit";
 if (!["Binance", "Bybit", "OKX", "HTX", "Gate", "Bitget", "MEXC"].includes(S.kimpOvs)) S.kimpOvs = "Binance";
 S.fav = loadSet("gap-fav");
 S.venues = loadSet("gap-venues");
@@ -731,7 +731,7 @@ function kimpSorted() {
 }
 
 function renderKimp(board) {
-  const doms = ["Upbit", "Bithumb", "Coinone", "Korbit"];
+  const doms = ["Upbit", "Bithumb", "Coinone"];
   const ovss = ["Binance", "Bybit", "OKX", "HTX", "Gate", "Bitget", "MEXC"];
   const sel = (id, cur, list) => `<select id="${id}">${list.map((v) => `<option ${v === cur ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>`;
   const data = S.kimp;
@@ -1134,7 +1134,7 @@ function renderAlerts() {
 }
 
 // 고른 거래소가 이번 수집에서 비었으면, 시세가 들어온 첫 거래소로 김프 짝을 맞춥니다.
-const KIMP_DOMS = ["Bithumb", "Upbit", "Coinone", "Korbit"];
+const KIMP_DOMS = ["Bithumb", "Upbit", "Coinone"];
 const KIMP_OVSS = ["Binance", "OKX", "Bybit", "Bitget", "Gate", "HTX", "MEXC"];
 function autoKimpPair(d) {
   const live = new Set((d.venues || []).filter((v) => v.ok && v.rows > 0).map((v) => v.venue));

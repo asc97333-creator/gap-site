@@ -49,19 +49,19 @@
   // 중계 서버(proxy/worker.js)도 아래 PROXY_ALLOWED와 같은 주소만 받습니다.
   const PROXY_ALLOWED = new Set([
     "fapi.binance.com", "www.binance.com", "api.bybit.com", "www.okx.com", "api.bitget.com", "api.gateio.ws",
-    "contract.mexc.com", "open-api.bingx.com", "api-futures.kucoin.com", "api.kucoin.com", "api.hbdm.com",
+    "contract.mexc.com", "open-api.bingx.com", "api.hbdm.com",
     "api.huobi.pro", "api.hyperliquid.xyz", "indexer.dydx.trade", "fapi.asterdex.com",
     "mainnet.zklighter.elliot.ai", "api.prod.paradex.trade", "api.aevo.xyz", "api.starknet.extended.exchange",
     "api.backpack.exchange", "api.pacifica.fi", "edgex-prod-v2.edgex.exchange", "api.upbit.com", "ccx.upbit.com",
-    "api.bithumb.com", "api.coinone.co.kr", "api.korbit.co.kr", "api.gopax.co.kr", "query1.finance.yahoo.com",
+    "api.bithumb.com", "api.coinone.co.kr", "query1.finance.yahoo.com",
     "api.frankfurter.app",
   ]);
   // 브라우저에서 막히는 것으로 확인된 곳은 중계 서버를 먼저 씁니다. 나머지는 바로 부르고, 막히면 중계로 다시 부릅니다.
   const PROXY_FIRST = new Set([
-    "contract.mexc.com", "open-api.bingx.com", "api-futures.kucoin.com", "api.kucoin.com", "api.hbdm.com",
+    "contract.mexc.com", "open-api.bingx.com", "api.hbdm.com",
     "api.huobi.pro", "api.aevo.xyz", "api.starknet.extended.exchange", "api.backpack.exchange",
-    "edgex-prod-v2.edgex.exchange", "api.upbit.com", "ccx.upbit.com", "api.coinone.co.kr", "api.korbit.co.kr",
-    "api.gopax.co.kr", "query1.finance.yahoo.com",
+    "edgex-prod-v2.edgex.exchange", "api.upbit.com", "ccx.upbit.com", "api.coinone.co.kr",
+    "query1.finance.yahoo.com",
   ]);
   function proxyBase() {
     const v = String(G.GAP_PROXY || "").trim().replace(/\/+$/, "");
@@ -447,23 +447,6 @@
     return outcome(keep(rows));
   }
 
-  async function fetch_kucoin() {
-    const j = await get("https://api-futures.kucoin.com/api/v1/contracts/active");
-    const rows = [];
-    for (const x of j.data) {
-      if (x.quoteCurrency !== "USDT" || truthy(x.isInverse) || x.status !== "Open" || x.type !== "FFWCSX") continue;
-      let b = x.baseCurrency;
-      b = b === "XBT" ? "BTC" : b;
-      rows.push(quote({
-        venue: "KuCoin", vtype: "CEX", raw: x.symbol, base: b, price: _f(x.markPrice),
-        ptype: "mark", fr: _f(x.fundingFeeRate),
-        interval_h: or(x.fundingRateGranularity, 28800000) / 3.6e6,
-        vol: _f(x.turnoverOf24h, 0),
-      }));
-    }
-    return outcome(keep(rows));
-  }
-
   async function fetch_htx() {
     const [a, b, c] = await Promise.all([
       get("https://api.hbdm.com/linear-swap-api/v1/swap_contract_info"),
@@ -682,11 +665,6 @@
     return outcome(ok);
   }
 
-  async function fetch_drift() {
-    // 레거시 Drift 시세 호스트는 이름이 풀리지 않습니다(프로그램 중지). 파이썬과 같이 실패로 둡니다.
-    return outcome([], "레거시 Drift 시세 호스트가 응답하지 않습니다 (프로그램 중지, DNS 실패)");
-  }
-
   // ---------- domestic ----------
   const rateOk = (v) => v !== null && v >= 800 && v <= 4000;
 
@@ -712,12 +690,6 @@
         }
         if (last === null && ticks.length) last = _f(ticks[0].last);
         return [last, "Coinone", "USDT/KRW", "USDT"];
-      }],
-      ["korbit", async () => {
-        const j = await get("https://api.korbit.co.kr/v2/tickers", { symbol: "usdt_krw" });
-        const data = j.data || [];
-        const row = data.length ? data[0] : {};
-        return [_f(row.close), "Korbit", "usdt_krw", "USDT"];
       }],
       ["frankfurter", async () => {
         const j = await get("https://api.frankfurter.app/latest", { from: "USD", to: "KRW" });
@@ -897,44 +869,6 @@
     return outcome(rows);
   }
 
-  async function fetch_korbit(fx) {
-    const j = await get("https://api.korbit.co.kr/v2/tickers", { quote: "krw" });
-    const now = Date.now();
-    const rows = [];
-    for (const x of j.data || []) {
-      const sym = String(x.symbol || "");
-      if (!sym.endsWith("_krw")) continue;
-      const base = sym.slice(0, -4).toUpperCase();
-      const ts = _f(x.lastTradedAt);
-      const row = domestic("Korbit", sym, base, _f(x.close), _f(x.quoteVolume, 0), fx, "", ts, now,
-        _f(x.priceChangePercent), _f(x.high), _f(x.low), "prev");
-      if (row) rows.push(row);
-    }
-    if (!rows.length) return outcome([], "최근 6시간 내 체결이 없습니다");
-    return outcome(rows);
-  }
-
-  async function fetch_gopax(fx) {
-    const data = await get("https://api.gopax.co.kr/tickers");
-    const now = Date.now();
-    const rows = [];
-    let newest = 0;
-    for (const x of data) {
-      const pair = String(x.tradingPairName || "");
-      if (!pair.endsWith("-KRW")) continue;
-      const ts = or(_f(x.lastTraded), 0);
-      newest = Math.max(newest, ts);
-      const row = domestic("Gopax", pair, pair.split("-")[0], _f(x.last), _f(x.quoteVolume, 0), fx, "", ts, now);
-      if (row) rows.push(row);
-    }
-    if (rows.length) return outcome(rows);
-    if (newest) {
-      const ageH = Math.max(0, (now - newest) / 3.6e6);
-      return outcome([], `가장 최근 체결이 ${Math.round(ageH)}시간 전입니다. 오래된 시세라 갭에서 제외했습니다`);
-    }
-    return outcome([], "체결 시각이 있는 KRW 시세가 없습니다");
-  }
-
   const VENUES = [
     ["Binance", "CEX", "perp", false, fetch_binance],
     ["Bybit", "CEX", "perp", false, fetch_bybit],
@@ -943,7 +877,6 @@
     ["Gate", "CEX", "perp", false, fetch_gate],
     ["MEXC", "CEX", "perp", false, fetch_mexc],
     ["BingX", "CEX", "perp", false, fetch_bingx],
-    ["KuCoin", "CEX", "perp", false, fetch_kucoin],
     ["HTX", "CEX", "perp", false, fetch_htx],
     ["Hyperliquid", "DEX", "perp", false, fetch_hyperliquid],
     ["dYdX", "DEX", "perp", false, fetch_dydx],
@@ -955,12 +888,9 @@
     ["Backpack", "DEX", "perp", false, fetch_backpack],
     ["Pacifica", "DEX", "perp", false, fetch_pacifica],
     ["edgeX", "DEX", "perp", false, fetch_edgex],
-    ["Drift", "DEX", "perp", false, fetch_drift],
     ["Upbit", "DOMESTIC", "spot", true, fetch_upbit],
     ["Bithumb", "DOMESTIC", "spot", true, fetch_bithumb],
     ["Coinone", "DOMESTIC", "spot", true, fetch_coinone],
-    ["Korbit", "DOMESTIC", "spot", true, fetch_korbit],
-    ["Gopax", "DOMESTIC", "spot", true, fetch_gopax],
   ];
 
   // 시장마다 따로 부르는 거래소(Aevo, edgeX)는 중계 서버를 거칠 때 요청이 수백 번이라,
@@ -1453,19 +1383,16 @@
     Upbit: "ccx.upbit.com/api/v1/status/wallet (업비트 입출금 현황 공개 데이터)",
     Bithumb: "api.bithumb.com/public/assetsstatus/ALL",
     Coinone: "api.coinone.co.kr/public/v2/currencies",
-    Korbit: "api.korbit.co.kr/v2/currencies",
     Binance: "www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll",
     OKX: "www.okx.com/v2/asset/currency/status",
     Bitget: "api.bitget.com/api/v2/spot/public/coins",
     Gate: "api.gateio.ws/api/v4/spot/currencies",
-    KuCoin: "api.kucoin.com/api/v3/currencies",
     HTX: "api.huobi.pro/v2/reference/currencies",
   };
   const UNSUPPORTED = {
     Bybit: "공개 API 없음 (API 키 필요)",
     MEXC: "공개 API 없음 (API 키 필요)",
     BingX: "공개 API 없음 (API 키 필요)",
-    Gopax: "공개 API에 입출금 상태 없음",
   };
   const NA_REASON = "DEX: 온체인 브리지 입출금이라 해당 없음";
   const fee = (x) => { const v = Number(x); return x === null || x === undefined || x === "" || Number.isNaN(v) ? null : v; };
@@ -1511,15 +1438,6 @@
       const out = {};
       for (const x of (await get("https://api.coinone.co.kr/public/v2/currencies")).currencies || []) {
         put(out, x.symbol, [[x.symbol, x.deposit_status === "normal", x.withdraw_status === "normal", fee(x.withdrawal_fee)]]);
-      }
-      return out;
-    },
-    async Korbit() {
-      const out = {};
-      for (const x of (await get("https://api.korbit.co.kr/v2/currencies")).data || []) {
-        let nets = (x.networkList || []).map((n) => [n.name, n.depositStatus === "launched", n.withdrawalStatus === "launched", fee(n.withdrawalTxFee)]);
-        if (!nets.length) nets = [[String(x.name || "").toUpperCase(), x.depositStatus === "launched", x.withdrawalStatus === "launched", fee(x.withdrawalTxFee)]];
-        put(out, x.name, nets);
       }
       return out;
     },
@@ -1571,14 +1489,6 @@
         let nets = (x.chains || []).map((n) => [n.name, !n.deposit_disabled, !n.withdraw_disabled, null]);
         if (!nets.length) nets = [[x.chain || base, !x.deposit_disabled, !x.withdraw_disabled, null]];
         put(out, base, nets);
-      }
-      return out;
-    },
-    async KuCoin() {
-      const out = {};
-      for (const x of (await get("https://api.kucoin.com/api/v3/currencies")).data || []) {
-        const nets = (x.chains || []).map((n) => [n.chainName, !!n.isDepositEnabled, !!n.isWithdrawEnabled, fee(n.withdrawalMinFee)]);
-        if (nets.length) put(out, x.currency, nets);
       }
       return out;
     },
@@ -1702,11 +1612,11 @@
   // ---------- server.py ----------
   const HEAT_COINS = 12;
   const HEAT_VENUES = 12;
-  const KIMP_DOMESTIC = ["Upbit", "Bithumb", "Coinone", "Korbit"];
+  const KIMP_DOMESTIC = ["Upbit", "Bithumb", "Coinone"];
   const KIMP_OVERSEAS = ["Binance", "Bybit", "OKX", "HTX", "Gate", "Bitget", "MEXC"];
   const HEAT_PREFERRED = [
-    "Binance", "Bybit", "OKX", "Bitget", "Gate", "MEXC", "BingX", "KuCoin", "HTX",
-    "Upbit", "Bithumb", "Coinone", "Korbit", "Hyperliquid", "edgeX", "Lighter", "Aster", "dYdX",
+    "Binance", "Bybit", "OKX", "Bitget", "Gate", "MEXC", "BingX", "HTX",
+    "Upbit", "Bithumb", "Coinone", "Hyperliquid", "edgeX", "Lighter", "Aster", "dYdX",
   ];
 
   const INITIAL = {
