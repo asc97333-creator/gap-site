@@ -120,3 +120,12 @@ python -m unittest tests.test_analyze
 - 김프는 USDT 기준입니다. 은행 달러 환율로 내려가면 헤더에 그렇게 표시됩니다.
 - 호가 공백, 상장 직후, 정지 종목이 갭을 키울 수 있습니다. 의심 탭을 먼저 보세요.
 - 이 화면은 시세 비교일 뿐 투자 권유가 아닙니다.
+
+## GitHub Pages 버전 (서버 없음)
+
+`gh-pages` 브랜치의 `docs/` 폴더는 같은 화면을 서버 없이 띄우는 정적 사이트입니다. `docs/live.js`가 `app/collect.py`, `app/analyze.py`, `app/history.py`, `app/wallet.py`, `app/server.py`의 규칙을 그대로 옮겨, 페이지를 연 브라우저가 거래소 공개 API를 직접 부르고 `/api/snapshot`, `/api/coin`, `/api/kimp` 응답을 페이지 안에서 만듭니다. `app.js`, `charts.js`, `styles.css`는 `static/`과 같습니다.
+
+- 켜는 법: 저장소 Settings → Pages → Build and deployment에서 Source를 `Deploy from a branch`, Branch를 `gh-pages`, 폴더를 `/docs`로 저장합니다. 비공개 저장소는 GitHub Pro 이상에서만 Pages를 쓸 수 있습니다.
+- 브라우저 호출(CORS)을 막는 거래소는 수집 상태 탭에 실패로 나옵니다. 야후 시세 줄은 브라우저에서 막히는 경우가 많습니다.
+- 코인별 차트 이력은 그 브라우저의 localStorage에만 쌓입니다. 탭을 닫으면 수집도 멈춥니다.
+- 계산 규칙이 파이썬과 같은지는 같은 가짜 응답을 두 쪽에 넣어 비교해 확인했습니다.
