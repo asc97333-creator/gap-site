@@ -43,7 +43,34 @@
     return String(e.message || e);
   }
 
-  async function req(url, opts = {}) {
+  // ---------- 중계 서버(선택) ----------
+  // config.js의 window.GAP_PROXY에 Cloudflare Worker 주소를 넣으면, 브라우저 호출을 막는 거래소를
+  // 그 주소를 거쳐 부릅니다. 비어 있으면 지금처럼 거래소를 바로 부릅니다.
+  // 중계 서버(proxy/worker.js)도 아래 PROXY_ALLOWED와 같은 주소만 받습니다.
+  const PROXY_ALLOWED = new Set([
+    "fapi.binance.com", "www.binance.com", "api.bybit.com", "www.okx.com", "api.bitget.com", "api.gateio.ws",
+    "contract.mexc.com", "open-api.bingx.com", "api-futures.kucoin.com", "api.kucoin.com", "api.hbdm.com",
+    "api.huobi.pro", "api.hyperliquid.xyz", "indexer.dydx.trade", "fapi.asterdex.com",
+    "mainnet.zklighter.elliot.ai", "api.prod.paradex.trade", "api.aevo.xyz", "api.starknet.extended.exchange",
+    "api.backpack.exchange", "api.pacifica.fi", "edgex-prod-v2.edgex.exchange", "api.upbit.com", "ccx.upbit.com",
+    "api.bithumb.com", "api.coinone.co.kr", "api.korbit.co.kr", "api.gopax.co.kr", "query1.finance.yahoo.com",
+    "api.frankfurter.app",
+  ]);
+  // 브라우저에서 막히는 것으로 확인된 곳은 중계 서버를 먼저 씁니다. 나머지는 바로 부르고, 막히면 중계로 다시 부릅니다.
+  const PROXY_FIRST = new Set([
+    "contract.mexc.com", "open-api.bingx.com", "api-futures.kucoin.com", "api.kucoin.com", "api.hbdm.com",
+    "api.huobi.pro", "api.aevo.xyz", "api.starknet.extended.exchange", "api.backpack.exchange",
+    "edgex-prod-v2.edgex.exchange", "api.upbit.com", "ccx.upbit.com", "api.coinone.co.kr", "api.korbit.co.kr",
+    "api.gopax.co.kr", "query1.finance.yahoo.com",
+  ]);
+  function proxyBase() {
+    const v = String(G.GAP_PROXY || "").trim().replace(/\/+$/, "");
+    return /^https:\/\/[A-Za-z0-9.-]+(:\d+)?(\/[A-Za-z0-9._~\/-]*)?$/.test(v) ? v : "";
+  }
+  const viaProxy = (host) => !!proxyBase() && PROXY_FIRST.has(host);
+  const isNetErr = (e) => e && (e.name === "TypeError" || e instanceof TypeError);
+
+  async function rawReq(url, opts) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), opts.timeout || TIMEOUT_MS);
     try {
@@ -54,10 +81,38 @@
         init.body = JSON.stringify(opts.body);
       }
       const r = await nativeFetch(url, init);
-      if (!r.ok) throw new HttpError(`HTTP ${r.status} ${new URL(url).host}`);
+      if (!r.ok) {
+        const err = new HttpError(`HTTP ${r.status} ${opts.host}${opts.proxied ? " (중계)" : ""}`);
+        err.status = r.status;
+        err.proxyFault = !!opts.proxied && r.headers.get("x-gap-proxy-error") !== null;
+        throw err;
+      }
       return await r.json();
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  async function req(url, opts = {}) {
+    const u = new URL(url);
+    const host = u.host;
+    const base = proxyBase();
+    const canProxy = !!base && PROXY_ALLOWED.has(host);
+    const proxied = `${base}/${host}${u.pathname}${u.search}`;
+    if (canProxy && PROXY_FIRST.has(host)) {
+      try {
+        return await rawReq(proxied, Object.assign({}, opts, { host, proxied: true }));
+      } catch (e) {
+        // 중계 서버 자체가 닿지 않거나 고장 났을 때만 바로 불러 봅니다. 거래소가 돌려준 오류는 그대로 둡니다.
+        if (!(isNetErr(e) || (e && e.proxyFault))) throw e;
+        return await rawReq(url, Object.assign({}, opts, { host }));
+      }
+    }
+    try {
+      return await rawReq(url, Object.assign({}, opts, { host }));
+    } catch (e) {
+      if (canProxy && isNetErr(e)) return await rawReq(proxied, Object.assign({}, opts, { host, proxied: true }));
+      throw e;
     }
   }
   const qs = (params) => Object.entries(params).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
@@ -637,14 +692,16 @@
 
   async function fetch_fx() {
     const attempts = [];
+    // 브라우저에서는 업비트 호출 한도가 아주 작아서(Origin 헤더가 붙은 요청은 10초에 1번),
+    // 환율은 빗썸을 먼저 쓰고 업비트는 시세용으로 아껴 둡니다.
     const fns = [
-      ["upbit", async () => {
-        const j = await get("https://api.upbit.com/v1/ticker?markets=KRW-USDT");
-        return [_f(j[0].trade_price), "Upbit", "KRW-USDT", "USDT"];
-      }],
       ["bithumb", async () => {
         const j = await get("https://api.bithumb.com/public/ticker/USDT_KRW");
         return [_f(j.data.closing_price), "Bithumb", "USDT_KRW", "USDT"];
+      }],
+      ["upbit", async () => {
+        const j = await upbitGet("https://api.upbit.com/v1/ticker?markets=KRW-USDT");
+        return [_f(j[0].trade_price), "Upbit", "KRW-USDT", "USDT"];
       }],
       ["coinone", async () => {
         const j = await get("https://api.coinone.co.kr/public/v2/ticker_new/KRW/USDT");
@@ -695,22 +752,102 @@
     });
   }
 
-  async function fetch_upbit(fx) {
-    const markets = await get("https://api.upbit.com/v1/market/all", { isDetails: "false" });
+  // 업비트는 브라우저에서 부르는 요청(Origin 헤더가 붙은 요청)을 10초에 1번으로 묶습니다.
+  // 그래서 업비트 호출은 한 줄로 세워 10.5초 간격을 두고, 429가 오면 간격을 두고 한 번만 다시 부릅니다.
+  const UPBIT_GAP_MS = 10500;
+  const UPBIT = { chain: Promise.resolve(), last: 0, names: null, namesAt: 0, markets: null, tickerAll: true,
+    raw: null, rawAt: 0, err: null, inflight: null };
+  function upbitGet(url, params) {
+    const run = async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const gap = viaProxy("api.upbit.com") ? 1000 : UPBIT_GAP_MS;
+        const wait = UPBIT.last + gap - Date.now();
+        if (wait > 0) await sleep(wait);
+        UPBIT.last = Date.now();
+        try {
+          return await get(url, params);
+        } catch (e) {
+          if (attempt === 0 && /HTTP 429/.test(String(e && e.message))) continue;
+          throw e;
+        }
+      }
+    };
+    const p = UPBIT.chain.then(run, run);
+    UPBIT.chain = p.catch(() => {});
+    return p;
+  }
+  const UPBIT_NAMES_KEY = "gap-upbit-names-v1";
+  const UPBIT_NAMES_TTL_MS = 24 * 3600 * 1000;
+  function upbitNamesFromCache() {
+    if (UPBIT.names && Date.now() - UPBIT.namesAt < UPBIT_NAMES_TTL_MS) return UPBIT.names;
+    try {
+      const c = JSON.parse(lsGet(UPBIT_NAMES_KEY) || "null");
+      if (c && c.at && Date.now() - c.at < UPBIT_NAMES_TTL_MS && c.names && c.markets) {
+        UPBIT.names = c.names; UPBIT.markets = c.markets; UPBIT.namesAt = c.at;
+        return UPBIT.names;
+      }
+    } catch (e) { /* 캐시가 깨졌으면 새로 받습니다 */ }
+    return null;
+  }
+  async function upbitLoadNames() {
+    const markets = await upbitGet("https://api.upbit.com/v1/market/all", { isDetails: "false" });
     const names = {};
     const krw = [];
     for (const m of markets) {
       const market = m.market || "";
       if (!market.startsWith("KRW-")) continue;
-      const base = market.split("-").slice(1).join("-");
-      names[base] = m.korean_name || "";
+      names[market.split("-").slice(1).join("-")] = m.korean_name || "";
       krw.push(market);
     }
-    const tickers = await get("https://api.upbit.com/v1/ticker?markets=" + krw.join(","));
+    UPBIT.names = names; UPBIT.markets = krw; UPBIT.namesAt = Date.now();
+    lsSet(UPBIT_NAMES_KEY, JSON.stringify({ at: UPBIT.namesAt, names, markets: krw }));
+    return names;
+  }
+
+  // 업비트 시세는 수집 순서와 따로 받습니다. 호출 간격 때문에 기다려야 할 때도 다른 거래소 표시를 붙잡지 않도록,
+  // 수집은 잠깐(2.5초)만 기다리고 그 사이 못 받으면 3분 안의 직전 시세를 씁니다.
+  const UPBIT_WAIT_MS = 2500;
+  const UPBIT_REUSE_MS = 180 * 1000;
+  async function upbitRefresh() {
+    let tickers = null;
+    if (UPBIT.tickerAll) {
+      try {
+        // 원화 마켓 전체를 한 번에 받습니다(요청 1번).
+        tickers = await upbitGet("https://api.upbit.com/v1/ticker/all", { quote_currencies: "KRW" });
+      } catch (e) {
+        if (/HTTP 4(0[0-9]|1[0-9])/.test(String(e && e.message))) UPBIT.tickerAll = false;
+        else throw e;
+      }
+    }
+    if (!tickers) {
+      if (!upbitNamesFromCache()) await upbitLoadNames();
+      tickers = await upbitGet("https://api.upbit.com/v1/ticker?markets=" + UPBIT.markets.join(","));
+    } else if (!upbitNamesFromCache()) {
+      // 한글 이름은 다음 차례에 따로 받아 하루 동안 이 브라우저에 둡니다.
+      upbitLoadNames().catch(() => {});
+    }
+    UPBIT.raw = tickers.filter((x) => String(x.market || "").startsWith("KRW-"));
+    UPBIT.rawAt = Date.now();
+    UPBIT.err = null;
+  }
+
+  async function fetch_upbit(fx) {
+    if (!UPBIT.inflight) {
+      UPBIT.inflight = upbitRefresh()
+        .catch((e) => { UPBIT.err = e; })
+        .finally(() => { UPBIT.inflight = null; });
+    }
+    await Promise.race([UPBIT.inflight, sleep(UPBIT_WAIT_MS)]);
+    if (!UPBIT.raw || Date.now() - UPBIT.rawAt > UPBIT_REUSE_MS) {
+      const err = UPBIT.err || new Error("업비트 응답을 기다리는 중입니다 (브라우저에서는 10초에 1번만 부를 수 있습니다)");
+      err.noRetry = true; // 다시 불러도 같은 결과라 수집을 더 붙잡지 않습니다.
+      throw err;
+    }
+    const names = upbitNamesFromCache() || {};
     const now = Date.now();
     const rows = [];
     let skipped = 0;
-    for (const x of tickers) {
+    for (const x of UPBIT.raw) {
       const market = x.market || "";
       const parts = market.split("-");
       const base = parts.length > 1 ? parts.slice(1).join("-") : market;
@@ -826,7 +963,16 @@
     ["Gopax", "DOMESTIC", "spot", true, fetch_gopax],
   ];
 
+  // 시장마다 따로 부르는 거래소(Aevo, edgeX)는 중계 서버를 거칠 때 요청이 수백 번이라,
+  // 무료 한도(하루 10만 번)를 넘지 않도록 15분마다만 새로 받고 그 사이엔 직전 시세를 씁니다.
+  const HEAVY = { Aevo: "api.aevo.xyz", edgeX: "edgex-prod-v2.edgex.exchange" };
+  const HEAVY_EVERY_SEC = 15 * 60;
+  const HEAVY_LAST = {};
   async function runOne([name, vtype, product, needsFx, fn], fx) {
+    if (HEAVY[name] && viaProxy(HEAVY[name]) && HEAVY_LAST[name] && Date.now() / 1000 - HEAVY_LAST[name] < HEAVY_EVERY_SEC) {
+      return { venue: name, vtype, product, ok: false, stale: false, rows: [], secs: 0.0, age_sec: null,
+        reuse_sec: HEAVY_EVERY_SEC + 120, error: "중계 요청을 아끼려고 15분마다 새로 받습니다" };
+    }
     const t0 = Date.now();
     const secs = () => Math.round((Date.now() - t0) / 100) / 10;
     if (needsFx && !fx) {
@@ -837,10 +983,12 @@
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const out = needsFx ? await fn(fx) : await fn();
+        if (HEAVY[name] && out.rows.length) HEAVY_LAST[name] = Date.now() / 1000;
         return { venue: name, vtype, product, ok: !out.error, stale: false, rows: out.rows, error: out.error,
           secs: secs(), age_sec: out.rows.length ? 0 : null };
       } catch (e) {
         last = e;
+        if (e && e.noRetry) break;
         if (attempt === 0) await sleep(1200);
       }
     }
@@ -848,9 +996,12 @@
       error: errText(last).slice(0, 200), secs: secs(), age_sec: null };
   }
 
-  const STRIP = { items: [], ratios: [] };
+  const STRIP = { items: [], ratios: [], itemsAt: 0 };
+  const STRIP_ITEMS_EVERY_MS = 5 * 60 * 1000;
   async function fetchMarketStrip() {
-    const specs = [
+    const dueItems = Date.now() - STRIP.itemsAt >= STRIP_ITEMS_EVERY_MS;
+    if (dueItems) STRIP.itemsAt = Date.now();
+    const specs = !dueItems ? [] : [
       ["BTC", "BTC-USD", "달러"], ["달러/원", "KRW=X", "원"], ["나스닥", "^IXIC", ""],
       ["S&P 500", "^GSPC", ""], ["코스피", "^KS11", ""], ["코스닥", "^KQ11", ""], ["금", "GC=F", "달러"],
     ];
@@ -883,6 +1034,7 @@
       }
     }
     if (items.some((i) => truthy(i.price))) STRIP.items = items;
+    else if (dueItems && !items.some((i) => truthy(i.price))) STRIP.itemsAt = Date.now() - STRIP_ITEMS_EVERY_MS + 60 * 1000;
     if (ratios.length) STRIP.ratios = ratios;
     return [STRIP.items, STRIP.ratios];
   }
@@ -1724,7 +1876,7 @@
         const prev = LAST_GOOD[v.venue];
         if (prev) {
           age = Date.now() / 1000 - prev[1];
-          if (age <= STALE_REUSE_SEC && prev[0].length) {
+          if (age <= (v.reuse_sec || STALE_REUSE_SEC) && prev[0].length) {
             rows = prev[0].map((r) => Object.assign({}, r, { stale: true }));
             stale = true;
           } else rows = [];

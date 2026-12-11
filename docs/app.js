@@ -41,6 +41,8 @@ function loadSet(key) {
 S.view = localStorage.getItem("gap-view") || "both";
 S.kimpDom = localStorage.getItem("gap-kimp-dom") || "Upbit";
 S.kimpOvs = localStorage.getItem("gap-kimp-ovs") || "Binance";
+// 이 화면에서 직접 고른 쪽은 자동으로 바꾸지 않습니다.
+S.kimpPicked = { dom: false, ovs: false };
 if (!["Upbit", "Bithumb", "Coinone", "Korbit"].includes(S.kimpDom)) S.kimpDom = "Upbit";
 if (!["Binance", "Bybit", "OKX", "HTX", "Gate", "Bitget", "MEXC"].includes(S.kimpOvs)) S.kimpOvs = "Binance";
 S.fav = loadSet("gap-fav");
@@ -1016,6 +1018,7 @@ async function poll() {
     const changed = !S.data || S.data.updated_epoch !== data.updated_epoch || S.data.collecting !== data.collecting;
     S.data = data;
     if (changed) {
+      autoKimpPair(data);
       renderAll();
       loadKimp();
       if (S.selected && data.ok) openCoin(S.selected, { silent: true });
@@ -1130,6 +1133,22 @@ function renderAlerts() {
   S.alertReady = true;
 }
 
+// 고른 거래소가 이번 수집에서 비었으면, 시세가 들어온 첫 거래소로 김프 짝을 맞춥니다.
+const KIMP_DOMS = ["Bithumb", "Upbit", "Coinone", "Korbit"];
+const KIMP_OVSS = ["Binance", "OKX", "Bybit", "Bitget", "Gate", "HTX", "MEXC"];
+function autoKimpPair(d) {
+  const live = new Set((d.venues || []).filter((v) => v.ok && v.rows > 0).map((v) => v.venue));
+  if (!live.size) return;
+  if (!S.kimpPicked.dom && !live.has(S.kimpDom)) {
+    const pick = KIMP_DOMS.find((v) => live.has(v));
+    if (pick) S.kimpDom = pick;
+  }
+  if (!S.kimpPicked.ovs && !live.has(S.kimpOvs)) {
+    const pick = KIMP_OVSS.find((v) => live.has(v));
+    if (pick) S.kimpOvs = pick;
+  }
+}
+
 let kimpReq = 0;
 async function loadKimp() {
   const token = ++kimpReq;
@@ -1198,11 +1217,13 @@ $("tools").addEventListener("change", (e) => {
 $("board").addEventListener("change", (e) => {
   if (e.target.id === "kimp-dom") {
     S.kimpDom = e.target.value;
+    S.kimpPicked.dom = true;
     localStorage.setItem("gap-kimp-dom", S.kimpDom);
     loadKimp();
   }
   if (e.target.id === "kimp-ovs") {
     S.kimpOvs = e.target.value;
+    S.kimpPicked.ovs = true;
     localStorage.setItem("gap-kimp-ovs", S.kimpOvs);
     loadKimp();
   }

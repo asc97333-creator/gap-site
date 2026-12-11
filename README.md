@@ -127,5 +127,17 @@ python -m unittest tests.test_analyze
 
 - 켜는 법: 저장소 Settings → Pages → Build and deployment에서 Source를 `Deploy from a branch`, Branch를 `gh-pages`, 폴더를 `/docs`로 저장합니다. 비공개 저장소는 GitHub Pro 이상에서만 Pages를 쓸 수 있습니다.
 - 브라우저 호출(CORS)을 막는 거래소는 수집 상태 탭에 실패로 나옵니다. 야후 시세 줄은 브라우저에서 막히는 경우가 많습니다.
+- 업비트는 브라우저에서 부르는 요청(Origin 헤더가 붙은 요청)을 10초에 1번으로 제한합니다. 그래서 원화 마켓 전체를 `ticker/all` 한 번으로 받고, 업비트 호출 사이에 10.5초 간격을 둡니다. 환율은 빗썸을 먼저 씁니다.
+- 김프 탭은 고른 국내·해외 거래소가 비었으면 시세가 들어온 거래소(국내는 빗썸→업비트→코인원→코빗, 해외는 바이낸스→OKX→…)로 맞춰 엽니다. 직접 고른 쪽은 바꾸지 않습니다.
+
+### 막힌 거래소 살리기: 중계 서버 (선택)
+
+`proxy/worker.js`는 Cloudflare Worker로 올리는 작은 중계 서버입니다. 이 사이트가 부르는 거래소 공개 시세 주소만, `https://asc97333-creator.github.io`에서 온 요청만 대신 불러 줍니다(열린 중계가 아님). API 키는 쓰지 않습니다.
+
+1. Cloudflare 대시보드에서 Workers & Pages → Create → Worker(Hello World)로 만들고 이름을 정합니다.
+2. Edit code에서 기본 코드를 지우고 `proxy/worker.js` 내용을 붙여 넣은 뒤 Deploy 합니다.
+3. 나온 주소(`https://이름.계정.workers.dev`)를 `docs/config.js`의 `window.GAP_PROXY = "";` 따옴표 안에 넣고 커밋합니다.
+
+주소를 넣으면 MEXC, BingX, KuCoin, HTX, Aevo, Extended, Backpack, edgeX, 업비트, 코인원, 코빗, 고팍스와 야후 시세 줄을 중계로 부르고, 나머지는 바로 부르다가 막힐 때만 중계를 씁니다. 중계가 닿지 않으면 바로 부르는 방식으로 돌아갑니다. Cloudflare 무료 요금제는 하루 10만 요청이라, 시장마다 따로 부르는 Aevo·edgeX는 15분마다, 야후 시세 줄은 5분마다만 새로 받습니다. Drift는 옛 시세 호스트가 문을 닫아 중계로도 살릴 수 없습니다.
 - 코인별 차트 이력은 그 브라우저의 localStorage에만 쌓입니다. 탭을 닫으면 수집도 멈춥니다.
 - 계산 규칙이 파이썬과 같은지는 같은 가짜 응답을 두 쪽에 넣어 비교해 확인했습니다.
