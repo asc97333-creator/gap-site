@@ -917,3 +917,13 @@ svg.line { cursor: crosshair; }
   .detail .dwm .wcell { white-space: normal; }
 }
 footer p + p { margin-top: 8px; }
+/* exchange trade-page links (2026-12-14) */
+a.vlink { color: inherit; text-decoration: none; cursor: pointer; border-radius: 4px; }
+a.vlink:hover, a.vlink:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+a.vlink .vext { font-size: 0.72em; margin-left: 2px; opacity: 0; transition: opacity .12s; color: var(--muted); }
+a.vlink:hover .vext, a.vlink:focus-visible .vext { opacity: 1; }
+@media (hover: none) { a.vlink .vext { opacity: .55; } }
+.kvlinks a.vlink { color: var(--muted); }
+div.card[role="button"], div.hbar[role="button"] { cursor: pointer; }
+div.hbar[role="button"]:focus-visible, div.card[role="button"]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
