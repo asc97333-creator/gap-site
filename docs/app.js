@@ -281,6 +281,168 @@ function coinBtn(r) {
   return `<span class="coinwrap"><button type="button" class="star${on}" data-fav="${esc(r.coin)}" aria-label="관심">${S.fav.has(r.coin) ? "★" : "☆"}</button><button type="button" class="coinbtn" data-coin="${esc(r.coin)}"><b>${esc(r.coin)}</b>${name}</button></span>`;
 }
 
+/* ---- exchange trade-page links (added 2026-12-14) ----
+   tradeUrl(venue, raw_symbol, base, product) -> URL of that venue's trading page for that market, or "".
+   Board rows only carry the venue name + coin, so their links start from a per-venue guess and are
+   corrected with the exact raw_symbol from /api/coin (cached per coin). */
+const VENUE_HOME = {
+  Upbit: "https://upbit.com/exchange", Bithumb: "https://www.bithumb.com/", Coinone: "https://coinone.co.kr/",
+  Korbit: "https://www.korbit.co.kr/", Gopax: "https://www.gopax.co.kr/", Binance: "https://www.binance.com/en/futures",
+  OKX: "https://www.okx.com/trade-swap", Bybit: "https://www.bybit.com/", Bitget: "https://www.bitget.com/futures",
+  Gate: "https://www.gate.com/futures", MEXC: "https://www.mexc.com/futures", KuCoin: "https://www.kucoin.com/futures",
+  HTX: "https://www.htx.com/futures", BingX: "https://bingx.com/en/perpetual", Hyperliquid: "https://app.hyperliquid.xyz/trade",
+  dYdX: "https://dydx.trade/", Aster: "https://www.asterdex.com/en/futures", Lighter: "https://app.lighter.xyz/trade",
+  Paradex: "https://app.paradex.trade/", Aevo: "https://app.aevo.xyz/", Extended: "https://app.extended.exchange/trade",
+  Backpack: "https://backpack.exchange/", Pacifica: "https://app.pacifica.fi/trade", edgeX: "https://pro.edgex.exchange/",
+  Drift: "https://app.drift.trade/",
+};
+const DOMESTIC_SET = new Set(["Upbit", "Bithumb", "Coinone", "Korbit", "Gopax"]);
+
+function guessRaw(venue, coin) {
+  const c = String(coin || "").toUpperCase();
+  if (!c) return "";
+  switch (venue) {
+    case "Upbit": return "KRW-" + c;
+    case "Bithumb": return c + "_KRW";
+    case "Coinone": return c + "-KRW";
+    case "Korbit": return c.toLowerCase() + "_krw";
+    case "Gopax": return c + "-KRW";
+    case "Binance": case "Bybit": case "Bitget": case "Aster": return c + "USDT";
+    case "OKX": return c + "-USDT-SWAP";
+    case "Gate": case "MEXC": return c + "_USDT";
+    case "BingX": case "HTX": return c + "-USDT";
+    case "KuCoin": return (c === "BTC" ? "XBT" : c) + "USDTM";
+    case "dYdX": case "Extended": return c + "-USD";
+    case "Paradex": return c + "-USD-PERP";
+    case "Aevo": return c + "-PERP";
+    case "Backpack": return c + "_USDC_PERP";
+    case "edgeX": return c + "USDC";
+    case "Drift": return c + "-PERP";
+    default: return c;
+  }
+}
+
+function tradeUrl(venue, raw, base, product) {
+  const r = String(raw || "").trim();
+  if (!venue) return "";
+  if (!r) return VENUE_HOME[venue] || "";
+  const e = encodeURIComponent;
+  switch (venue) {
+    case "Upbit": return "https://upbit.com/exchange?code=CRIX.UPBIT." + e(r.toUpperCase());
+    case "Bithumb": return "https://www.bithumb.com/react/trade/order/" + e(r.toUpperCase().split(/[_-]/).filter(x => x && x !== "KRW")[0] || r.toUpperCase()) + "-KRW";
+    case "Coinone": return "https://coinone.co.kr/exchange/trade/" + e(r.split("-")[0].toLowerCase()) + "/krw";
+    case "Korbit": return "https://www.korbit.co.kr/"; // per-market URL not confirmed from this box -> markets home
+    case "Gopax": return "https://www.gopax.co.kr/"; // per-market URL not confirmed from this box -> markets home
+    case "Binance": return "https://www.binance.com/en/futures/" + e(r.toUpperCase());
+    case "OKX": return "https://www.okx.com/trade-swap/" + e(r.toLowerCase());
+    case "Bybit": return "https://www.bybit.com/en/trade/usdt/" + e(r.toUpperCase().replace(/[^A-Z0-9]/g, ""));
+    case "Bitget": return "https://www.bitget.com/futures/usdt/" + e(r.toUpperCase());
+    case "Gate": return "https://www.gate.com/futures/USDT/" + e(r.toUpperCase());
+    case "MEXC": return "https://www.mexc.com/futures/" + e(r.toUpperCase());
+    case "KuCoin": return "https://www.kucoin.com/trade/futures/" + e(r.toUpperCase());
+    case "HTX": return "https://www.htx.com/futures/linear_swap/exchange#contract_code=" + e(r.toUpperCase()) + "&contract_type=swap&type=cross";
+    case "BingX": return "https://bingx.com/en/perpetual/" + e(r.toUpperCase());
+    case "Hyperliquid": return "https://app.hyperliquid.xyz/trade/" + e(r);
+    case "dYdX": return "https://dydx.trade/trade/" + e(r.toUpperCase());
+    case "Aster": return "https://www.asterdex.com/en/trade/pro/futures/" + e(r.toUpperCase());
+    case "Lighter": {
+      // Lighter's web route rejects symbols starting with digits (1000PEPE -> redirects away); it uses the k-prefixed form.
+      const m = /^1000([A-Z0-9]+)$/.exec(r);
+      return "https://app.lighter.xyz/trade/" + e(m ? "k" + m[1] : r);
+    }
+    case "Paradex": return "https://app.paradex.trade/futures/" + e(r);
+    case "Aevo": return "https://app.aevo.xyz/perpetual/" + e(r.replace(/-PERP$/i, "").toLowerCase());
+    case "Extended": return "https://app.extended.exchange/trade"; // per-market URL not confirmed from this box -> markets home
+    case "Backpack": return "https://backpack.exchange/trade/" + e(r);
+    case "Pacifica": return "https://app.pacifica.fi/trade/" + e(r);
+    case "edgeX": return "https://pro.edgex.exchange/en-US/perpetuals/" + e(r.toUpperCase());
+    case "Drift": return "https://app.drift.trade/"; // per-market URL not confirmed from this box -> markets home
+    default: return VENUE_HOME[venue] || "";
+  }
+}
+window.tradeUrl = tradeUrl;
+
+const SYM = new Map();      // coin -> [{venue, raw_symbol, base, product, price_n}]
+const SYM_PENDING = new Set();
+
+function symFor(coin, venue, price) {
+  const list = SYM.get(coin);
+  if (!list) return null;
+  let best = null, bd = Infinity;
+  for (const q of list) {
+    if (q.venue !== venue || !q.raw_symbol) continue;
+    const p = Number(q.price_n);
+    const d = price && p ? Math.abs(p / price - 1) : 0;
+    if (d < bd) { best = q; bd = d; }
+  }
+  return best;
+}
+
+function venueLink(venue, coin, opts) {
+  if (!venue) return "";
+  const o = opts || {};
+  const q = o.raw ? { raw_symbol: o.raw, base: o.base, product: o.product } : symFor(coin, venue, o.price);
+  const raw = q ? q.raw_symbol : guessRaw(venue, coin);
+  const url = tradeUrl(venue, raw, q ? q.base : coin, q ? q.product : (DOMESTIC_SET.has(venue) ? "spot" : "perp"));
+  if (!url) return esc(venue);
+  const pend = !o.raw && !SYM.has(coin) ? ` data-sym-pending="1"` : "";
+  const label = o.label != null ? o.label : esc(venue);
+  return `<a class="vlink" href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-venue="${esc(venue)}" data-vcoin="${esc(coin)}"` +
+    (o.price ? ` data-vprice="${esc(o.price)}"` : "") + pend +
+    ` title="${esc(venue)} 거래 화면 열기 (새 탭)">${label}<span class="vext" aria-hidden="true">↗</span></a>`;
+}
+
+function venueCellLinked(name, vtype, coin, price) {
+  if (!name) return `<span class="muted">—</span>`;
+  return `<span class="venue">${badge(vtype)}${venueLink(name, coin, { price })}</span>`;
+}
+
+// Only links near the viewport are resolved (the board can hold thousands of rows); others resolve on hover/focus/click.
+let _vlObserver = null;
+function resolveVenueLinks(root) {
+  const pend = [...(root || document).querySelectorAll('a.vlink[data-sym-pending="1"]')];
+  if (!pend.length) return;
+  if (typeof IntersectionObserver !== "function") { resolveVenueLinkList(pend.slice(0, 60)); return; }
+  if (!_vlObserver) {
+    _vlObserver = new IntersectionObserver((entries) => {
+      const vis = entries.filter((en) => en.isIntersecting).map((en) => en.target);
+      vis.forEach((el) => _vlObserver.unobserve(el));
+      resolveVenueLinkList(vis);
+    }, { rootMargin: "300px 0px" });
+  }
+  pend.forEach((a) => _vlObserver.observe(a));
+}
+
+function resolveVenueLinkList(pend) {
+  pend = pend.filter((a) => a.hasAttribute("data-sym-pending"));
+  const coins = [...new Set(pend.map((a) => a.dataset.vcoin))];
+  coins.forEach((coin) => {
+    if (SYM.has(coin) || SYM_PENDING.has(coin)) return;
+    SYM_PENDING.add(coin);
+    fetch("/api/coin?symbol=" + encodeURIComponent(coin)).then((r) => r.json()).then((d) => {
+      SYM.set(coin, (d && d.quotes) || []);
+    }).catch(() => {}).finally(() => {
+      SYM_PENDING.delete(coin);
+      applyVenueLinks(coin);
+    });
+  });
+}
+
+function applyVenueLinks(coin) {
+  document.querySelectorAll("a.vlink[data-sym-pending]").forEach((a) => {
+    if (a.dataset.vcoin !== coin) return;
+    a.removeAttribute("data-sym-pending");
+    const q = symFor(coin, a.dataset.venue, Number(a.dataset.vprice) || 0);
+    if (!q) return;
+    const url = tradeUrl(a.dataset.venue, q.raw_symbol, q.base, q.product);
+    if (url) a.href = url;
+  });
+}
+
+function cacheDetailSymbols(payload) {
+  if (payload && payload.coin && Array.isArray(payload.quotes)) SYM.set(payload.coin, payload.quotes);
+}
+
 function venueCell(name, vtype) {
   if (!name) return `<span class="muted">—</span>`;
   return `<span class="venue">${badge(vtype)}<span>${esc(name)}</span></span>`;
@@ -607,9 +769,9 @@ function rowHtml(r) {
   if (S.tab === "funding") {
     return `<tr class="click${sel}" data-coin="${esc(r.coin)}">
       <td class="left">${coinBtn(r)}</td>
-      <td class="left">${venueCell(r.short_venue, r.short_type)}</td>
+      <td class="left">${venueCellLinked(r.short_venue, r.short_type, r.coin)}</td>
       <td>${num(fmtSigned(r.short_f8_pct, 4), signedClass(r.short_f8_pct))}</td>
-      <td class="left">${venueCell(r.long_venue, r.long_type)}</td>
+      <td class="left">${venueCellLinked(r.long_venue, r.long_type, r.coin)}</td>
       <td>${num(fmtSigned(r.long_f8_pct, 4), signedClass(r.long_f8_pct))}</td>
       <td>${num(fmtPct(r.spread_8h_pct, 4), gapClass(r.spread_8h_pct))}</td>
       <td>${num(fmtSigned(r.fund_delta, 3), signedClass(r.fund_delta))}</td>
@@ -621,7 +783,7 @@ function rowHtml(r) {
   if (S.tab === "price" && S.filter.price === "domestic") {
     return `<tr class="click${sel}" data-coin="${esc(r.coin)}">
       <td class="left">${coinBtn(r)}</td>
-      <td class="left">${venueCell(r.kimchi_venue, "DOMESTIC")}</td>
+      <td class="left">${venueCellLinked(r.kimchi_venue, "DOMESTIC", r.coin, r.kimchi_price)}</td>
       <td class="num">${fmtPx(r.kimchi_price)}</td>
       <td class="num">${fmtKrw(r.kimchi_price_krw)}</td>
       <td class="num">${fmtPx(r.overseas_ref)}</td>
@@ -634,9 +796,9 @@ function rowHtml(r) {
   }
   return `<tr class="click${sel}" data-coin="${esc(r.coin)}">
     <td class="left">${coinBtn(r)}</td>
-    <td class="left">${venueCell(r.low_venue, r.low_type)}</td>
+    <td class="left">${venueCellLinked(r.low_venue, r.low_type, r.coin, r.low_price)}</td>
     <td class="num">${fmtPx(r.low_price)}</td>
-    <td class="left">${venueCell(r.high_venue, r.high_type)}</td>
+    <td class="left">${venueCellLinked(r.high_venue, r.high_type, r.coin, r.high_price)}</td>
     <td class="num">${fmtPx(r.high_price)}</td>
     <td>${num(fmtPct(r.gap_pct), gapClass(r.gap_pct))}</td>
     <td class="left">${walletCell(r.wallet)}</td>
@@ -660,34 +822,34 @@ function cardHtml(r) {
   const sel = S.selected === r.coin ? " sel" : "";
   const name = r.name_ko ? `<span class="sub">${esc(r.name_ko)}</span>` : "";
   if (S.tab === "funding") {
-    return `<button type="button" class="card${sel}" data-coin="${esc(r.coin)}">
+    return `<div role="button" tabindex="0" class="card${sel}" data-coin="${esc(r.coin)}">
       <div class="cardhead"><span><b>${esc(r.coin)}</b>${name}</span>${num(fmtPct(r.spread_8h_pct, 4), gapClass(r.spread_8h_pct))}</div>
       <div class="legs">
-        <div class="leg"><div class="who">숏 ${esc(r.short_venue)} · ${esc(typeKo(r.short_type))}</div><div class="px">${fmtSigned(r.short_f8_pct, 4)}</div></div>
-        <div class="leg"><div class="who">롱 ${esc(r.long_venue)} · ${esc(typeKo(r.long_type))}</div><div class="px">${fmtSigned(r.long_f8_pct, 4)}</div></div>
+        <div class="leg"><div class="who">숏 ${venueLink(r.short_venue, r.coin)} · ${esc(typeKo(r.short_type))}</div><div class="px">${fmtSigned(r.short_f8_pct, 4)}</div></div>
+        <div class="leg"><div class="who">롱 ${venueLink(r.long_venue, r.coin)} · ${esc(typeKo(r.long_type))}</div><div class="px">${fmtSigned(r.long_f8_pct, 4)}</div></div>
       </div>
       <div class="meta"><span>연환산 ${fmtPct(r.spread_apr_pct, 0)}</span><span>진입 ${fmtSigned(r.entry_basis_pct)}</span></div>
-    </button>`;
+    </div>`;
   }
   if (S.tab === "price" && S.filter.price === "domestic") {
-    return `<button type="button" class="card${sel}" data-coin="${esc(r.coin)}">
+    return `<div role="button" tabindex="0" class="card${sel}" data-coin="${esc(r.coin)}">
       <div class="cardhead"><span><b>${esc(r.coin)}</b>${name}</span>${num(fmtSigned(r.kimchi_pct), signedClass(r.kimchi_pct))}</div>
       <div class="legs">
-        <div class="leg"><div class="who">국내 ${esc(r.kimchi_venue)}</div><div class="px">${fmtPx(r.kimchi_price)} · ${fmtKrw(r.kimchi_price_krw)}</div></div>
+        <div class="leg"><div class="who">국내 ${venueLink(r.kimchi_venue, r.coin, { price: r.kimchi_price })}</div><div class="px">${fmtPx(r.kimchi_price)} · ${fmtKrw(r.kimchi_price_krw)}</div></div>
         <div class="leg"><div class="who">해외 중간값</div><div class="px">${fmtPx(r.overseas_ref)}</div></div>
       </div>
       <div class="wline">${walletCell(r.wallet_dom)}</div>
-    </button>`;
+    </div>`;
   }
-  return `<button type="button" class="card${sel}" data-coin="${esc(r.coin)}">
+  return `<div role="button" tabindex="0" class="card${sel}" data-coin="${esc(r.coin)}">
     <div class="cardhead"><span><b>${esc(r.coin)}</b>${name}</span>${num(fmtPct(r.gap_pct), gapClass(r.gap_pct))}</div>
     <div class="legs">
-      <div class="leg"><div class="who">싼 곳 ${esc(r.low_venue)} · ${esc(typeKo(r.low_type))}</div><div class="px">${fmtPx(r.low_price)}</div></div>
-      <div class="leg"><div class="who">비싼 곳 ${esc(r.high_venue)} · ${esc(typeKo(r.high_type))}</div><div class="px">${fmtPx(r.high_price)}</div></div>
+      <div class="leg"><div class="who">싼 곳 ${venueLink(r.low_venue, r.coin, { price: r.low_price })} · ${esc(typeKo(r.low_type))}</div><div class="px">${fmtPx(r.low_price)}</div></div>
+      <div class="leg"><div class="who">비싼 곳 ${venueLink(r.high_venue, r.coin, { price: r.high_price })} · ${esc(typeKo(r.high_type))}</div><div class="px">${fmtPx(r.high_price)}</div></div>
     </div>
     <div class="wline">${walletCell(r.wallet)}</div>
     <div class="meta"><span>CEX↔DEX ${fmtPct(r.cexdex_gap_pct)}</span><span>김치 ${fmtSigned(r.kimchi_pct)}</span></div>
-  </button>`;
+  </div>`;
 }
 
 function renderTicker() {
@@ -756,7 +918,7 @@ function renderKimp(board) {
   }).join("");
   const body = rows.map((r) => `<tr class="click" data-coin="${esc(r.coin)}">
       <td class="left"><span class="coinwrap"><button type="button" class="star${S.fav.has(r.coin) ? " on" : ""}" data-fav="${esc(r.coin)}">${S.fav.has(r.coin) ? "★" : "☆"}</button><button type="button" class="coinbtn" data-coin="${esc(r.coin)}"><b>${esc(r.coin)}</b>${r.name_ko ? `<span class="kname">${esc(r.name_ko)}</span>` : ""}</button></span></td>
-      <td class="num">${fmtKrw(r.price_krw)}<div class="kname">해외 ${fmtKrw(r.overseas_krw)}</div></td>
+      <td class="num">${fmtKrw(r.price_krw)}<div class="kname">해외 ${fmtKrw(r.overseas_krw)}</div><div class="kname kvlinks">${venueLink(S.kimpDom, r.coin, { price: r.price_usd })} · ${venueLink(S.kimpOvs, r.coin, { price: r.overseas_usd })}</div></td>
       <td>${num(fmtSigned(r.kimchi_pct), signedClass(r.kimchi_pct))}</td>
       <td class="left">${walletCell(r.wallet)}</td>
       <td>${num(fmtSigned(r.change_pct), signedClass(r.change_pct))}</td>
@@ -765,11 +927,12 @@ function renderKimp(board) {
       <td><span class="grade g${esc(r.grade)}">${esc(r.grade)}</span></td>
       <td class="num">${fmtVol(r.vol24h_usd)}</td>
     </tr>`).join("");
-  const cards = rows.map((r) => `<button type="button" class="card" data-coin="${esc(r.coin)}">
+  const cards = rows.map((r) => `<div role="button" tabindex="0" class="card" data-coin="${esc(r.coin)}">
       <div class="cardhead"><span><b>${esc(r.coin)}</b> <span class="sub">${esc(r.name_ko || "")}</span></span>${num(fmtSigned(r.kimchi_pct), signedClass(r.kimchi_pct))}</div>
+      <div class="meta kvlinks"><span>${venueLink(S.kimpDom, r.coin, { price: r.price_usd })}</span><span>${venueLink(S.kimpOvs, r.coin, { price: r.overseas_usd })}</span></div>
       <div class="meta"><span>${fmtKrw(r.price_krw)}</span><span>전일 ${fmtSigned(r.change_pct)}</span><span class="grade g${esc(r.grade)}">${esc(r.grade)}</span><span>${fmtVol(r.vol24h_usd)}</span></div>
       <div class="wline">${walletCell(r.wallet)}</div>
-    </button>`).join("");
+    </div>`).join("");
   const empty = !data ? "기준 거래소 시세를 모으는 중입니다." : (rows.length ? "" : "이 페어에 겹치는 코인이 없습니다.");
   board.innerHTML = `<div class="kimpbar">
       <label class="pairsel"><span>국내</span>${sel("kimp-dom", S.kimpDom, doms)}</label>
@@ -789,6 +952,7 @@ function renderBoard() {
   if (S.tab === "kimp") {
     renderKimp(board);
     board.scrollTop = top;
+    resolveVenueLinks(board);
     document.querySelectorAll(".tab").forEach((b) => {
       const label = { kimp: "김프", price: "가격 갭", funding: "펀딩 갭", suspect: "티커 충돌 의심", status: "수집 상태" }[b.dataset.tab];
       const n = b.dataset.tab === "kimp" ? ((S.kimp && S.kimp.rows) || []).length : ({
@@ -824,17 +988,17 @@ function renderBoard() {
         </tr></thead><tbody>
         ${flags.map((r) => `<tr class="click" data-coin="${esc(r.coin)}">
           <td class="left">${coinBtn(r)}</td>
-          <td class="left">${venueCell(r.venue, r.vtype)}</td>
+          <td class="left">${venueCellLinked(r.venue, r.vtype, r.coin, r.price_n)}</td>
           <td class="left muted">${esc(r.raw_symbol)}</td>
           <td class="num">${fmtPx(r.price_n)}</td>
           <td class="muted">${esc(r.flag)}</td>
           <td class="num">${fmtVol(r.vol24h_usd)}</td>
         </tr>`).join("")}
         </tbody></table>
-        <div class="only-mobile">${flags.map((r) => `<button type="button" class="card" data-coin="${esc(r.coin)}">
-          <div class="cardhead"><span><b>${esc(r.coin)}</b> ${esc(r.venue)}</span><span>${esc(r.flag)}</span></div>
+        <div class="only-mobile">${flags.map((r) => `<div role="button" tabindex="0" class="card" data-coin="${esc(r.coin)}">
+          <div class="cardhead"><span><b>${esc(r.coin)}</b> ${venueLink(r.venue, r.coin)}</span><span>${esc(r.flag)}</span></div>
           <div class="meta"><span>${fmtPx(r.price_n)}</span><span>${fmtVol(r.vol24h_usd)}</span></div>
-        </button>`).join("")}</div>`;
+        </div>`).join("")}</div>`;
     }
   }
   if (S.tab === "status" && d.wallet_meta) {
@@ -867,6 +1031,7 @@ function renderBoard() {
   board.classList.toggle("mode-table", S.view === "table");
   board.innerHTML = `${charts}<table class="desk"><thead><tr>${heads}</tr></thead><tbody>${body}</tbody></table>${cards}${extra}`;
   board.scrollTop = top;
+  resolveVenueLinks(board);
   const tabs = {
     kimp: ((S.kimp && S.kimp.rows) || []).length,
     price: (d.price_all || []).length,
@@ -916,7 +1081,7 @@ function renderDetail(payload) {
     const interval = finite(q.interval_h) ? `${q.interval_h}시간` : "";
     const tags = notes.map((n) => `<span class="tag${n === "최저" || n === "최고" ? " warn" : ""}">${esc(n)}</span>`).join("");
     return `<tr class="${dim.trim()}">
-      <td class="left" title="${esc(q.raw_symbol)}">${venueCell(q.venue, q.vtype)}<div class="kname">${esc(q.raw_symbol)}</div><div class="dwm">${detailWallet((payload.wallet || {})[q.venue])}</div></td>
+      <td class="left" title="${esc(q.raw_symbol)}">${badge(q.vtype)}${venueLink(q.venue, payload.coin, { raw: q.raw_symbol, base: q.base, product: q.product })}<div class="kname">${esc(q.raw_symbol)}</div><div class="dwm">${detailWallet((payload.wallet || {})[q.venue])}</div></td>
       <td class="num">${fmtPx(q.price_n)}${krw}</td>
       <td>${esc(priceTypeKo(q.price_type))}</td>
       <td class="num">${fmtSigned(q.f8_pct, 4)}${interval ? `<div class="kname">${esc(interval)}</div>` : ""}${fmtWhen(q.next_funding_ms) ? `<div class="kname">${esc(fmtWhen(q.next_funding_ms))}</div>` : ""}</td>
@@ -944,6 +1109,8 @@ function renderDetail(payload) {
       </tr></thead>
       <tbody>${rows}</tbody>
     </table>`;
+  cacheDetailSymbols(payload);
+  resolveVenueLinks(el);
   $("close-detail").onclick = closeDetail;
 }
 
@@ -1031,6 +1198,24 @@ async function poll() {
 }
 
 function onClick(e) {
+  const vlink = e.target.closest && e.target.closest("a.vlink");
+  if (vlink) {
+    e.stopPropagation();
+    if (vlink.hasAttribute("data-sym-pending")) {
+      // exact symbol not loaded yet: open a blank tab now (keeps the user gesture) and point it at the exact market
+      e.preventDefault();
+      const w = window.open("about:blank", "_blank");
+      const coin = vlink.dataset.vcoin, venue = vlink.dataset.venue, price = Number(vlink.dataset.vprice) || 0;
+      const finish = () => {
+        const q = symFor(coin, venue, price);
+        const url = q ? tradeUrl(venue, q.raw_symbol, q.base, q.product) : vlink.href;
+        if (w) { try { w.opener = null; } catch (x) {} w.location.href = url; } else { window.open(url, "_blank", "noopener"); }
+      };
+      if (SYM.has(coin)) finish();
+      else fetch("/api/coin?symbol=" + encodeURIComponent(coin)).then((r) => r.json()).then((d) => { SYM.set(coin, (d && d.quotes) || []); }).catch(() => {}).finally(finish);
+    }
+    return;
+  }
   const jump = e.target.closest("[data-jump]");
   if (jump) {
     const tab = jump.dataset.jump === "domestic" ? "price" : jump.dataset.jump;
@@ -1287,3 +1472,17 @@ if (location.hash) {
   const coin = decodeURIComponent(location.hash.replace(/^#/, ""));
   if (coin) openCoin(coin);
 }
+
+document.addEventListener("keydown", (e) => {
+  if ((e.key === "Enter" || e.key === " ") && e.target && e.target.matches && e.target.matches('div.card[role="button"], div.hbar[role="button"]')) {
+    e.preventDefault();
+    e.target.click();
+  }
+});
+
+function prefetchVenueLink(e) {
+  const a = e.target && e.target.closest && e.target.closest('a.vlink[data-sym-pending="1"]');
+  if (a) resolveVenueLinkList([a]);
+}
+document.addEventListener("pointerover", prefetchVenueLink, { passive: true });
+document.addEventListener("focusin", prefetchVenueLink);

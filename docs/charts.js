@@ -38,6 +38,12 @@ const GapCharts = (() => {
     </div>`;
   }
 
+  function venueAnchor(d) {
+    const url = window.tradeUrl(d.venue, d.raw, d.base, d.product);
+    if (!url) return esc(d.label);
+    return `<a class="vlink" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="${esc(d.venue)} 거래 화면 열기 (새 탭)">${esc(d.label)}<span class="vext" aria-hidden="true">↗</span></a>`;
+  }
+
   function bars(title, items, note) {
     if (!items.length) return "";
     const max = Math.max(...items.map((d) => Math.abs(d.value)), 1e-9);
@@ -47,12 +53,12 @@ const GapCharts = (() => {
       const name = d.name ? `<small>${esc(d.name)}</small>` : "";
       const label = d.label || d.coin;
       const rank = d.rank ? `<span class="rk">${d.rank}</span>` : "";
-      return `<button type="button" class="hbar" data-coin="${esc(d.coin)}" data-tip-title="${esc(label)}${d.name ? " · " + esc(d.name) : ""}" data-tip-value="${esc(d.valueText)}" data-tip-sub="${esc(d.sub || "")}">
-        <span class="hl">${rank}<span class="hn"><b>${esc(label)}</b>${name}</span></span>
+      return `<div role="button" tabindex="0" class="hbar" data-coin="${esc(d.coin)}" data-tip-title="${esc(label)}${d.name ? " · " + esc(d.name) : ""}" data-tip-value="${esc(d.valueText)}" data-tip-sub="${esc(d.sub || "")}">
+        <span class="hl">${rank}<span class="hn"><b>${d.venue && typeof window.tradeUrl === "function" ? venueAnchor(d) : esc(label)}</b>${name}</span></span>
         <span class="track"><span class="fill ${cls}" style="width:${width}%"></span></span>
         <span class="hv">${esc(d.valueText)}</span>
         <span class="hs">${esc(d.sub)}</span>
-      </button>`;
+      </div>`;
     }).join("");
     return `<section class="chartcard">
       <div class="charthead"><h3>${esc(title)}</h3>${legend()}</div>
@@ -68,14 +74,14 @@ const GapCharts = (() => {
       const cls = d.type === "DEX" ? "dex" : d.type === "DOMESTIC" ? "dom" : "cex";
       const neg = d.value < 0;
       const width = Math.max(1.5, Math.round(Math.abs(d.value) / max * 50));
-      return `<button type="button" class="hbar" data-coin="${esc(d.coin)}" data-tip-title="${esc(d.label)}" data-tip-value="${esc(d.valueText)}" data-tip-sub="8시간 기준 펀딩">
-        <span class="hl"><span class="hn"><b>${esc(d.label)}</b></span></span>
+      return `<div role="button" tabindex="0" class="hbar" data-coin="${esc(d.coin)}" data-tip-title="${esc(d.label)}" data-tip-value="${esc(d.valueText)}" data-tip-sub="8시간 기준 펀딩">
+        <span class="hl"><span class="hn"><b>${d.venue && typeof window.tradeUrl === "function" ? venueAnchor(d) : esc(d.label)}</b></span></span>
         <span class="split">
           <span class="splitneg">${neg ? `<span class="fill ${cls}" style="width:${width * 2}%"></span>` : ""}</span>
           <span class="splitpos">${neg ? "" : `<span class="fill ${cls}" style="width:${width * 2}%"></span>`}</span>
         </span>
         <span class="hv">${esc(d.valueText)}</span>
-      </button>`;
+      </div>`;
     }).join("");
     return `<section class="chartcard">
       <div class="charthead"><h3>${esc(title)}</h3>${legend()}</div>
@@ -241,6 +247,10 @@ const GapCharts = (() => {
     const priceItems = prices.map((q) => ({
       coin: payload.coin,
       label: q.venue,
+      venue: q.venue,
+      raw: q.raw_symbol,
+      base: q.base,
+      product: q.product,
       name: "",
       type: q.vtype,
       value: 10 + (q.price_n - min) / span * 90,
@@ -250,6 +260,10 @@ const GapCharts = (() => {
     const fundItems = quotes.filter((q) => finite(q.f8_pct)).slice().sort((a, b) => a.f8_pct - b.f8_pct).map((q) => ({
       coin: payload.coin,
       label: q.venue,
+      venue: q.venue,
+      raw: q.raw_symbol,
+      base: q.base,
+      product: q.product,
       type: q.vtype,
       value: q.f8_pct,
       valueText: pct(q.f8_pct, 4),
