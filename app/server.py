@@ -7,6 +7,7 @@ the snapshot and skips work when the ETag has not changed.
 from __future__ import annotations
 
 import json
+import signal
 import statistics
 import threading
 import time
@@ -15,18 +16,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from app.analyze import analyze
+from app.analyze import analyze, venue_pairs
 from app.collect import collect_once
-from app.config import BIND, HISTORY_POINTS, MIN_VOL_USD, PORT, REFRESH_SEC, STALE_REUSE_SEC, SUSPECT_GAP_PCT
+from app.config import (
+    BIND, HEALTH_MAX_AGE_SEC, HISTORY_POINTS, HISTORY_SAVE_SEC, MIN_VOL_USD, PORT, REFRESH_SEC,
+    STALE_REUSE_SEC, SUSPECT_GAP_PCT,
+)
 from app.history import HistoryStore
 from app.wallet import WalletStore, attach as wallet_attach, move_info
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "static"
 KST = timezone(timedelta(hours=9))
-HISTORY = HistoryStore(ROOT / "data" / "history.json", HISTORY_POINTS)
+HISTORY = HistoryStore(ROOT / "data" / "history.json", HISTORY_POINTS, save_sec=HISTORY_SAVE_SEC)
 WALLET = WalletStore()
 HEAT_COINS = 12
+COIN_PAIR_MIN_GAP = 0.5
+COIN_PAIR_LIMIT = 20
 HEAT_VENUES = 12
 KIMP_DOMESTIC = ("Upbit", "Bithumb", "Coinone", "Korbit")
 KIMP_OVERSEAS = ("Binance", "Bybit", "OKX", "HTX", "Gate", "Bitget", "MEXC")
@@ -65,6 +71,8 @@ class Hub:
         self.body = json.dumps(self.payload, ensure_ascii=False).encode()
         self.etag = '"0"'
         self.by_coin = {}
+        self.started = time.monotonic()
+        self.last_ok = None
 
     def publish(self, payload: dict, by_coin: dict):
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
@@ -74,6 +82,37 @@ class Hub:
             self.body = body
             self.etag = etag
             self.by_coin = by_coin
+            self.last_ok = time.monotonic()
+
+    def health(self):
+        """(HTTP status, body). 503 once no collect has finished for HEALTH_MAX_AGE_SEC."""
+        with self.lock:
+            now = time.monotonic()
+            age = now - (self.started if self.last_ok is None else self.last_ok)
+            ok = age <= HEALTH_MAX_AGE_SEC
+            return (200 if ok else 503), {
+                "ok": ok,
+                "collected": self.last_ok is not None,
+                "age_sec": round(age, 1),
+                "max_age_sec": HEALTH_MAX_AGE_SEC,
+                "updated_kst": self.payload.get("updated_kst"),
+                "venues_ok": (self.payload.get("stats") or {}).get("venues_ok"),
+            }
+
+    def pairs(self, min_gap: float):
+        """Every venue pair at or above min_gap, for coins that are not suspected collisions."""
+        with self.lock:
+            payload, by_coin = self.payload, self.by_coin
+        suspects = {r["coin"] for r in payload.get("suspects_all") or []}
+        out = []
+        for coin, rows in by_coin.items():
+            if coin not in suspects:
+                out.extend(_with_move(venue_pairs(rows, min_gap, SUSPECT_GAP_PCT)))
+        out.sort(key=lambda p: p["gap_pct"], reverse=True)
+        return {
+            "ok": True, "updated_kst": payload.get("updated_kst"), "updated_epoch": payload.get("updated_epoch"),
+            "min_gap_pct": min_gap, "pairs": out,
+        }
 
     def snapshot(self):
         with self.lock:
@@ -94,6 +133,7 @@ class Hub:
                 "fx": payload.get("fx"),
                 "min_vol_usd": payload.get("min_vol_usd"),
                 "quotes": rows,
+                "pairs": _with_move(venue_pairs(rows, COIN_PAIR_MIN_GAP, SUSPECT_GAP_PCT)[:COIN_PAIR_LIMIT]),
                 "wallet": _coin_wallet(rows),
                 "wallet_meta": payload.get("wallet_meta") or {},
                 "history": HISTORY.get(rows[0]["coin"] if rows else key),
@@ -124,6 +164,13 @@ class Hub:
                     "E": "20만 달러 미만",
                 },
             }
+
+
+def _with_move(pairs):
+    for p in pairs:
+        if p["kind"] == "transfer":
+            p["move"] = move_info(WALLET, p["coin"], p["low_venue"], p["low_type"], p["high_venue"], p["high_type"])["move"]
+    return pairs
 
 
 def _coin_wallet(rows):
@@ -199,7 +246,7 @@ def _record_btc_pairs(epoch_ms, by_coin):
                 continue
             kimchi = (dom["price_n"] - ovs["price_n"]) / ovs["price_n"] * 100.0
             HISTORY.record_pair(epoch_ms, f"{domestic}|{overseas}", kimchi)
-    HISTORY.save()
+    HISTORY.save_due()
 
 
 def _sub(a, b):
@@ -435,7 +482,18 @@ def _handler(hub: Hub):
             parsed = urlparse(self.path)
             path = parsed.path
             if path == "/api/health":
-                self._json(200, {"ok": True})
+                self._json(*hub.health())
+                return
+            if path == "/api/pairs":
+                raw = (parse_qs(parsed.query).get("min_gap") or ["3"])[0]
+                try:
+                    min_gap = float(raw)
+                except ValueError:
+                    min_gap = -1.0
+                if not 0.5 <= min_gap <= 100:
+                    self._json(400, {"ok": False, "error": "min_gap은 0.5에서 100 사이 숫자여야 합니다"})
+                    return
+                self._json(200, hub.pairs(min_gap))
                 return
             if path == "/api/snapshot":
                 body, etag = hub.snapshot()
@@ -483,7 +541,12 @@ def _handler(hub: Hub):
     return Handler
 
 
+def _on_term(signum, frame):
+    raise KeyboardInterrupt
+
+
 def main():
+    signal.signal(signal.SIGTERM, _on_term)
     hub = Hub()
     threading.Thread(target=WALLET.loop, daemon=True, name="wallet").start()
     threading.Thread(target=_loop, args=(hub,), daemon=True, name="collector").start()
@@ -493,7 +556,8 @@ def main():
         server.serve_forever()
     except KeyboardInterrupt:
         print("종료", flush=True)
-        server.shutdown()
+        HISTORY.save()
+        server.server_close()
 
 
 if __name__ == "__main__":

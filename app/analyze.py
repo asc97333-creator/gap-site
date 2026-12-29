@@ -8,7 +8,9 @@ The rules match the batch prototype:
 * A venue under ``min_vol`` USD of 24h notional is left out of rankings.
 * A liquid price that is a power of ten away from the coin's liquid median
   (within 5%) is a unit mismatch and is left out of rankings.
-* Price gap is (max - min) / min. Above ``suspect_gap`` percent the coin is
+* Price gap is (max - min) / min. When it is above ``suspect_gap`` percent and
+  a clear majority of venues agree with each other, only the venues that
+  disagree are left out (flag "튀는 가격"). Without a clear majority the coin is
   listed as a suspected ticker collision instead of a ranking row.
 * Funding is scaled to an 8h percent: raw * 8 / interval_hours * 100.
   Simple APR is that 8h percent times 3 * 365.
@@ -161,6 +163,136 @@ def apply_unit_flags(rows: list[dict]) -> list[dict]:
             r["liquid"] = False
             flagged.append(r)
     return flagged
+
+
+def _spread_pct(rows) -> float:
+    prices = [r["price_n"] for r in rows]
+    return (max(prices) - min(prices)) / min(prices) * 100.0
+
+
+def _n_venues(rows) -> int:
+    return len({r["venue"] for r in rows})
+
+
+def _majority(rows: list[dict], limit_pct: float):
+    """The one price window (max/min within limit) holding over half the venues, else None.
+
+    Two equally large windows mean nobody can tell which side is right.
+    """
+    srt = sorted(rows, key=lambda r: r["price_n"])
+    best, best_n, tie = None, 0, False
+    j = 0
+    prev_j = 0
+    for i in range(len(srt)):
+        j = max(j, i)
+        while j < len(srt) and (srt[j]["price_n"] - srt[i]["price_n"]) / srt[i]["price_n"] * 100.0 <= limit_pct:
+            j += 1
+        if j == prev_j:
+            continue  # contained in the previous window
+        prev_j = j
+        n = _n_venues(srt[i:j])
+        if n > best_n:
+            best, best_n, tie = srt[i:j], n, False
+        elif n == best_n:
+            tie = True
+    if best is None or tie or best_n < 2 or best_n * 2 <= _n_venues(rows):
+        return None
+    return best
+
+
+def _outliers(rows: list[dict], limit_pct: float) -> list[dict]:
+    """Rows to leave out so one bad venue does not hide the whole coin.
+
+    Overseas venues are settled among themselves first, so a real domestic
+    premium can never vote the overseas prices out.
+    """
+    if len(rows) < 3 or _spread_pct(rows) <= limit_pct:
+        return []
+    dropped = []
+    overseas = [r for r in rows if r["vtype"] != "DOMESTIC"]
+    settled = True
+    if len(overseas) >= 2 and _spread_pct(overseas) > limit_pct:
+        kept = _majority(overseas, limit_pct)
+        if kept is None:
+            settled = False
+        else:
+            ids = {id(r) for r in kept}
+            dropped = [r for r in overseas if id(r) not in ids]
+    gone = {id(r) for r in dropped}
+    rest = [r for r in rows if id(r) not in gone]
+    if _spread_pct(rest) <= limit_pct:
+        return dropped
+    kept = _majority(rest, limit_pct)
+    if kept is None:
+        return dropped
+    ids = {id(r) for r in kept}
+    extra = [r for r in rest if id(r) not in ids]
+    if settled and any(r["vtype"] != "DOMESTIC" for r in extra):
+        return dropped
+    if not settled and not any(r["vtype"] != "DOMESTIC" for r in kept):
+        return dropped
+    return dropped + extra
+
+
+def apply_outlier_flags(rows: list[dict], limit_pct: float) -> list[dict]:
+    flagged = []
+    for group in _group([r for r in rows if r["liquid"]]).values():
+        bad = _outliers(group, limit_pct)
+        if not bad:
+            continue
+        ids = {id(r) for r in bad}
+        med = statistics.median([r["price_n"] for r in group if id(r) not in ids])
+        for r in bad:
+            r["liquid"] = False
+            r["flag"] = f"튀는 가격 {(r['price_n'] - med) / med * 100.0:+.0f}%"
+            flagged.append(r)
+    return flagged
+
+
+def pair_kind(low_type: str, high_type: str) -> str:
+    """hedge: rich leg can be shorted. transfer: the coin has to move. "": neither works."""
+    types = (low_type, high_type)
+    if "DEX" in types:
+        return "" if high_type == "DOMESTIC" else "hedge"
+    if "DOMESTIC" in types:
+        return "transfer"
+    return "hedge"
+
+
+def venue_pairs(rows: list[dict], min_gap: float, max_gap: float) -> list[dict]:
+    """Every usable buy/sell venue pair of one coin, widest first.
+
+    The ranking row only has the cheapest and richest venue. When that pair
+    cannot be traded, the next one is here.
+    """
+    srt = sorted((r for r in rows if r["liquid"]), key=lambda r: r["price_n"])
+    out = []
+    for i, lo in enumerate(srt):
+        for hi in srt[i + 1:]:
+            if lo["venue"] == hi["venue"]:
+                continue
+            gap = (hi["price_n"] - lo["price_n"]) / lo["price_n"] * 100.0
+            if gap < min_gap or gap > max_gap:
+                continue
+            kind = pair_kind(lo["vtype"], hi["vtype"])
+            if not kind:
+                continue
+            out.append({
+                "coin": lo["coin"],
+                "kind": kind,
+                "gap_pct": gap,
+                "low_venue": lo["venue"],
+                "low_type": lo["vtype"],
+                "low_price": lo["price_n"],
+                "low_symbol": lo["raw_symbol"],
+                "high_venue": hi["venue"],
+                "high_type": hi["vtype"],
+                "high_price": hi["price_n"],
+                "high_symbol": hi["raw_symbol"],
+                "min_leg_vol": min(lo["vol24h_usd"], hi["vol24h_usd"]),
+            })
+    out.sort(key=lambda p: p["gap_pct"], reverse=True)
+    return out
 
 
 def _argmin(rows, key):
@@ -374,6 +506,7 @@ def analyze(quotes: list[dict], *, min_vol: float, suspect_gap: float, collected
         if not r["name_ko"]:
             r["name_ko"] = names.get(r["coin"], "")
     flagged = apply_unit_flags(rows)
+    flagged += apply_outlier_flags(rows, suspect_gap)
     liquid = [r for r in rows if r["liquid"]]
     kimchi_by_coin = {c: _kimchi(rs) for c, rs in _group(liquid).items()}
 
