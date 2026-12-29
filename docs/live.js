@@ -549,20 +549,35 @@
     return outcome(keep(rows));
   }
 
+  // 가격은 markets 한 번으로 전부 오므로 매번 새로 받고, 종목마다 따로 불러야 하는 펀딩·거래대금만 15분씩 재사용합니다.
+  const AEVO_EXTRA = new Map(); // instrument_name -> { fr, vol, due }
+  const AEVO_EXTRA_MS = 15 * 60 * 1000;
+  const AEVO_RETRY_MS = 5 * 60 * 1000;
+
+  async function aevoExtra(m) {
+    const cur = AEVO_EXTRA.get(m.instrument_name);
+    if (cur && Date.now() < cur.due) return cur;
+    const next = { fr: cur ? cur.fr : null, vol: cur ? cur.vol : 0 };
+    let failed = false;
+    try {
+      next.fr = _f((await get("https://api.aevo.xyz/funding", { instrument_name: m.instrument_name })).funding_rate);
+    } catch (e) { failed = true; }
+    try {
+      const st = await get("https://api.aevo.xyz/statistics", {
+        asset: m.underlying_asset, instrument_type: "PERPETUAL", end_time: 0,
+      });
+      next.vol = _f(st.daily_volume, 0);
+    } catch (e) { failed = true; }
+    next.due = Date.now() + (failed ? AEVO_RETRY_MS : AEVO_EXTRA_MS);
+    AEVO_EXTRA.set(m.instrument_name, next);
+    return next;
+  }
+
   async function fetch_aevo() {
     const markets = (await get("https://api.aevo.xyz/markets"))
       .filter((x) => x.instrument_type === "PERPETUAL" && truthy(x.is_active));
     const rows = await pool(markets, 8, async (m) => {
-      let fr = null, vol = 0;
-      try {
-        fr = _f((await get("https://api.aevo.xyz/funding", { instrument_name: m.instrument_name })).funding_rate);
-      } catch (e) { fr = null; }
-      try {
-        const st = await get("https://api.aevo.xyz/statistics", {
-          asset: m.underlying_asset, instrument_type: "PERPETUAL", end_time: 0,
-        });
-        vol = _f(st.daily_volume, 0);
-      } catch (e) { vol = 0; }
+      const { fr, vol } = await aevoExtra(m);
       return quote({
         venue: "Aevo", vtype: "DEX", raw: m.instrument_name, base: m.underlying_asset,
         price: _f(m.mark_price), ptype: "mark", fr, interval_h: 1, vol: or(vol, 0),
@@ -641,6 +656,64 @@
     return contracts;
   }
 
+  function edgexRow(c, x) {
+    const mark = or(or(_f(x.markPrice), _f(x.oraclePrice)), _f(x.lastPrice));
+    const oi = _f(x.openInterest);
+    return quote({
+      venue: "edgeX", vtype: "DEX", raw: c.name, base: c.base, price: mark,
+      ptype: truthy(_f(x.markPrice)) ? "mark" : "last",
+      fr: _f(x.fundingRate), interval_h: c.interval_h,
+      vol: _f(x.value, 0), next_funding_ms: _f(x.nextFundingTime),
+      oi: oi !== null && truthy(mark) ? oi * mark : null,
+    });
+  }
+
+  // 전 종목 시세를 웹소켓 한 줄로 받습니다. 중계 서버를 거치지 않아 요청 한도를 쓰지 않습니다.
+  // 종목의 절반도 못 받으면 실패로 보고, 종목마다 부르는 예전 방식(fetch_edgex, 15분 주기)으로 돌아갑니다.
+  const EDGEX_WS = "wss://edgex-quote-prod-v2.edgex.exchange/api/v1/public/ws";
+  const EDGEX_WS_MS = 8000;
+  const EDGEX_QUIET_MS = 1500;
+
+  async function edgexLive() {
+    if (typeof G.WebSocket !== "function") throw new Error("웹소켓을 쓸 수 없습니다");
+    const contracts = await edgexContracts();
+    const want = new Set(contracts.map((c) => String(c.id)));
+    const seen = new Map();
+    await new Promise((resolve, reject) => {
+      const ws = new G.WebSocket(EDGEX_WS);
+      let done = false;
+      let quiet = null;
+      const finish = (err) => {
+        if (done) return;
+        done = true;
+        clearTimeout(hard);
+        clearTimeout(quiet);
+        try { ws.close(); } catch (e) { /* ignore */ }
+        if (err) reject(err); else resolve();
+      };
+      const hard = setTimeout(() => finish(), EDGEX_WS_MS);
+      ws.onerror = () => finish(seen.size ? null : new Error("edgeX 웹소켓에 연결하지 못했습니다"));
+      ws.onclose = () => finish(seen.size ? null : new Error("edgeX 웹소켓이 먼저 닫혔습니다"));
+      ws.onopen = () => ws.send(JSON.stringify({ type: "subscribe", channel: "ticker.all.1s" }));
+      ws.onmessage = (ev) => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        if (msg.type === "ping") { ws.send(JSON.stringify({ type: "pong", time: msg.time })); return; }
+        const data = msg.content && msg.content.data;
+        if (!Array.isArray(data)) return;
+        for (const x of data) {
+          const id = String(x.contractId);
+          if (want.has(id)) seen.set(id, Object.assign(seen.get(id) || {}, x));
+        }
+        if (seen.size === want.size) { finish(); return; }
+        if (seen.size && !quiet) quiet = setTimeout(() => finish(), EDGEX_QUIET_MS);
+      };
+    });
+    const rows = keep(contracts.filter((c) => seen.has(String(c.id))).map((c) => edgexRow(c, seen.get(String(c.id)))));
+    if (!rows.length || rows.length * 2 < contracts.length) throw new Error("edgeX 웹소켓 시세가 모자랍니다");
+    return outcome(rows);
+  }
+
   async function fetch_edgex() {
     const contracts = await edgexContracts();
     const host = "https://edgex-prod-v2.edgex.exchange";
@@ -649,16 +722,7 @@
       try { j = await get(`${host}/api/v2/public/quote/getTicker`, { contractId: c.id }); } catch (e) { return null; }
       const data = j.data || [];
       if (!data.length) return null;
-      const x = data[0];
-      const mark = or(or(_f(x.markPrice), _f(x.oraclePrice)), _f(x.lastPrice));
-      const oi = _f(x.openInterest);
-      return quote({
-        venue: "edgeX", vtype: "DEX", raw: c.name, base: c.base, price: mark,
-        ptype: truthy(_f(x.markPrice)) ? "mark" : "last",
-        fr: _f(x.fundingRate), interval_h: c.interval_h,
-        vol: _f(x.value, 0), next_funding_ms: _f(x.nextFundingTime),
-        oi: oi !== null && truthy(mark) ? oi * mark : null,
-      });
+      return edgexRow(c, data[0]);
     });
     const ok = rows.filter(Boolean);
     if (!ok.length) return outcome([], "티커 응답이 비어 있습니다");
@@ -893,12 +957,26 @@
     ["Coinone", "DOMESTIC", "spot", true, fetch_coinone],
   ];
 
-  // 시장마다 따로 부르는 거래소(Aevo, edgeX)는 중계 서버를 거칠 때 요청이 수백 번이라,
+  // edgeX는 웹소켓이 먼저입니다. 웹소켓이 안 되면 5분 동안은 다시 시도하지 않습니다.
+  const LIVE = { edgeX: edgexLive };
+  const LIVE_RETRY_MS = 5 * 60 * 1000;
+  const LIVE_NEXT = {};
+  // 웹소켓이 안 될 때 시장마다 따로 부르는 edgeX는 중계 서버를 거칠 때 요청이 수백 번이라,
   // 무료 한도(하루 10만 번)를 넘지 않도록 15분마다만 새로 받고 그 사이엔 직전 시세를 씁니다.
-  const HEAVY = { Aevo: "api.aevo.xyz", edgeX: "edgex-prod-v2.edgex.exchange" };
+  const HEAVY = { edgeX: "edgex-prod-v2.edgex.exchange" };
   const HEAVY_EVERY_SEC = 15 * 60;
   const HEAVY_LAST = {};
   async function runOne([name, vtype, product, needsFx, fn], fx) {
+    if (LIVE[name] && Date.now() >= (LIVE_NEXT[name] || 0)) {
+      const t = Date.now();
+      try {
+        const out = await LIVE[name]();
+        return { venue: name, vtype, product, ok: true, stale: false, rows: out.rows, error: "",
+          secs: Math.round((Date.now() - t) / 100) / 10, age_sec: 0 };
+      } catch (e) {
+        LIVE_NEXT[name] = Date.now() + LIVE_RETRY_MS;
+      }
+    }
     if (HEAVY[name] && viaProxy(HEAVY[name]) && HEAVY_LAST[name] && Date.now() / 1000 - HEAVY_LAST[name] < HEAVY_EVERY_SEC) {
       return { venue: name, vtype, product, ok: false, stale: false, rows: [], secs: 0.0, age_sec: null,
         reuse_sec: HEAVY_EVERY_SEC + 120, error: "중계 요청을 아끼려고 15분마다 새로 받습니다" };
@@ -1112,6 +1190,91 @@
     return flagged;
   }
 
+  const spreadPct = (rows) => {
+    const p = rows.map((r) => r.price_n);
+    const lo = Math.min(...p);
+    return ((Math.max(...p) - lo) / lo) * 100.0;
+  };
+
+  // 서로 limit% 안에 모인 거래소가 절반을 넘는 가격대. 같은 크기가 둘이면 어느 쪽이 맞는지 알 수 없으므로 null.
+  function majority(rows, limitPct) {
+    const srt = [...rows].sort((a, b) => a.price_n - b.price_n);
+    let best = null, bestN = 0, tie = false, j = 0, prevJ = 0;
+    for (let i = 0; i < srt.length; i++) {
+      j = Math.max(j, i);
+      while (j < srt.length && ((srt[j].price_n - srt[i].price_n) / srt[i].price_n) * 100.0 <= limitPct) j++;
+      if (j === prevJ) continue;
+      prevJ = j;
+      const win = srt.slice(i, j);
+      const n = nVenues(win);
+      if (n > bestN) { best = win; bestN = n; tie = false; } else if (n === bestN) tie = true;
+    }
+    if (!best || tie || bestN < 2 || bestN * 2 <= nVenues(rows)) return null;
+    return best;
+  }
+
+  // 튀는 거래소만 뺍니다. 해외끼리 먼저 정리해서, 국내 프리미엄이 해외 시세를 밀어내지 못하게 합니다.
+  function outliers(rows, limitPct) {
+    if (rows.length < 3 || spreadPct(rows) <= limitPct) return [];
+    const isOvs = (r) => r.vtype !== "DOMESTIC";
+    const ovs = rows.filter(isOvs);
+    let dropped = [], settled = true;
+    if (ovs.length >= 2 && spreadPct(ovs) > limitPct) {
+      const kept = majority(ovs, limitPct);
+      if (kept) dropped = ovs.filter((r) => !kept.includes(r)); else settled = false;
+    }
+    const rest = rows.filter((r) => !dropped.includes(r));
+    if (spreadPct(rest) <= limitPct) return dropped;
+    const kept = majority(rest, limitPct);
+    if (!kept) return dropped;
+    const extra = rest.filter((r) => !kept.includes(r));
+    if (settled && extra.some(isOvs)) return dropped;
+    if (!settled && !kept.some(isOvs)) return dropped;
+    return dropped.concat(extra);
+  }
+
+  function applyOutlierFlags(rows, limitPct) {
+    const flagged = [];
+    for (const group of groupBy(rows.filter((r) => r.liquid)).values()) {
+      const bad = outliers(group, limitPct);
+      if (!bad.length) continue;
+      const med = median(group.filter((r) => !bad.includes(r)).map((r) => r.price_n));
+      for (const r of bad) {
+        const dev = pyRound(((r.price_n - med) / med) * 100.0);
+        r.liquid = false;
+        r.flag = `튀는 가격 ${dev >= 0 ? "+" : ""}${dev}%`;
+        flagged.push(r);
+      }
+    }
+    return flagged;
+  }
+
+  function pairKind(low, high) {
+    if (low === "DEX" || high === "DEX") return high === "DOMESTIC" ? "" : "hedge";
+    return low === "DOMESTIC" || high === "DOMESTIC" ? "transfer" : "hedge";
+  }
+
+  // 최저·최고 한 쌍만이 아니라, 쓸 수 있는 거래소 조합을 넓은 순으로 모두 돌려줍니다.
+  function venuePairs(rows, minGap, maxGap) {
+    const srt = rows.filter((r) => r.liquid).sort((a, b) => a.price_n - b.price_n);
+    const out = [];
+    srt.forEach((lo, i) => {
+      for (const hi of srt.slice(i + 1)) {
+        if (lo.venue === hi.venue) continue;
+        const gap = ((hi.price_n - lo.price_n) / lo.price_n) * 100.0;
+        const kind = pairKind(lo.vtype, hi.vtype);
+        if (gap < minGap || gap > maxGap || !kind) continue;
+        out.push({
+          coin: lo.coin, kind, gap_pct: gap,
+          low_venue: lo.venue, low_type: lo.vtype, low_price: lo.price_n, low_symbol: lo.raw_symbol,
+          high_venue: hi.venue, high_type: hi.vtype, high_price: hi.price_n, high_symbol: hi.raw_symbol,
+          min_leg_vol: Math.min(lo.vol24h_usd, hi.vol24h_usd),
+        });
+      }
+    });
+    return sortDesc(out, (p) => p.gap_pct);
+  }
+
   function argmin(rows, key) {
     let best = rows[0], bv = key(best);
     for (const r of rows.slice(1)) { const v = key(r); if (v < bv) { best = r; bv = v; } }
@@ -1246,7 +1409,7 @@
     const names = {};
     for (const r of rows) if (r.name_ko && !(r.coin in names)) names[r.coin] = r.name_ko;
     for (const r of rows) if (!r.name_ko) r.name_ko = names[r.coin] || "";
-    const flagged = applyUnitFlags(rows);
+    const flagged = applyUnitFlags(rows).concat(applyOutlierFlags(rows, suspectGap));
     const liquid = rows.filter((r) => r.liquid);
     const kimchiByCoin = new Map();
     for (const [c, rs] of groupBy(liquid)) kimchiByCoin.set(c, kimchi(rs));
@@ -1642,7 +1805,7 @@
       const c = rows.length ? rows[0].coin : key;
       return {
         ok: true, coin: c, name_ko: (p.names || {})[c] || "", updated_kst: p.updated_kst, fx: p.fx,
-        min_vol_usd: p.min_vol_usd, quotes: rows, wallet: coinWallet(rows), wallet_meta: p.wallet_meta || {},
+        min_vol_usd: p.min_vol_usd, quotes: rows, pairs: coinPairs(rows), wallet: coinWallet(rows), wallet_meta: p.wallet_meta || {},
         history: HISTORY.get(c), history_cap: HISTORY.cap,
       };
     },
@@ -1661,6 +1824,14 @@
       };
     },
   };
+
+  function coinPairs(rows) {
+    const pairs = venuePairs(rows, 0.5, SUSPECT_GAP_PCT).slice(0, 20);
+    for (const p of pairs) {
+      if (p.kind === "transfer") p.move = moveInfo(p.coin, p.low_venue, p.low_type, p.high_venue, p.high_type).move;
+    }
+    return pairs;
+  }
 
   function coinWallet(rows) {
     const seen = {};
@@ -1869,7 +2040,7 @@
     return Promise.resolve(jsonResponse(200, found));
   };
 
-  G.GapLive = { analyze, normalizeSymbol, cycle, HUB, HISTORY, WALLET, VENUES, collectOnce };
+  G.GapLive = { analyze, venuePairs, runOne, normalizeSymbol, cycle, HUB, HISTORY, WALLET, VENUES, collectOnce };
   if (!G.GAP_LIVE_NO_AUTOSTART) {
     loop();
     WALLET.loop();

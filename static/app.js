@@ -816,7 +816,7 @@ function renderBoard() {
   if (S.tab === "suspect" && S.filter.suspect === "all" && (d.unit_flags || []).length) {
     const flags = d.unit_flags.filter((r) => matchQuery(r));
     if (flags.length) {
-      extra = `<div class="hint" style="padding:10px 12px 0">단위가 10의 배수로 어긋나 순위에서 뺀 시세 ${flags.length}개</div>
+      extra = `<div class="hint" style="padding:10px 12px 0">가격이 다른 거래소와 크게 어긋나 순위에서 뺀 시세 ${flags.length}개</div>
         <table class="desk"><thead><tr>
           <th class="left">코인</th><th class="left">거래소</th><th class="left">심볼</th><th>가격</th><th>표시</th><th>거래대금</th>
         </tr></thead><tbody>
@@ -889,6 +889,26 @@ function quoteNote(q, minVol) {
   return bits;
 }
 
+function pairMoveKo(p) {
+  if (p.kind !== "transfer") return "";
+  return p.move === "ok" ? "입출금 가능" : p.move === "blocked" ? "입출금 막힘" : "입출금 확인 불가";
+}
+
+function pairTable(payload) {
+  const pairs = (payload.pairs || []).slice(0, 10);
+  if (!pairs.length) return "";
+  return `<p class="sub" style="padding:10px 12px 6px;margin:0">거래소 조합별 갭 · 넓은 순 ${pairs.length}개 · 전송형은 코인을 옮겨야 하고, 트래블룰은 확인하지 않았습니다</p>
+    <table>
+      <thead><tr><th class="left">매수</th><th class="left">매도·숏</th><th>갭<div class="kname">수수료 뺀 값</div></th><th class="left">방식</th></tr></thead>
+      <tbody>${pairs.map((p) => `<tr>
+        <td class="left">${venueCell(p.low_venue, p.low_type)}</td>
+        <td class="left">${venueCell(p.high_venue, p.high_type)}</td>
+        <td class="num">${fmtPct(p.gap_pct, 2)}<div class="kname">${fmtPct(p.gap_pct - feePct(), 2)}</div></td>
+        <td class="left">${p.kind === "transfer" ? "전송형" : "헤지형"}${pairMoveKo(p) ? `<div class="kname">${pairMoveKo(p)}</div>` : ""}</td>
+      </tr>`).join("")}</tbody>
+    </table>`;
+}
+
 function renderDetail(payload) {
   const el = $("detail");
   const layout = $("layout");
@@ -935,6 +955,7 @@ function renderDetail(payload) {
       <button type="button" class="x" id="close-detail">닫기</button>
     </header>
     ${charts}
+    ${pairTable(payload)}
     <table>
       <thead><tr>
         <th class="left">거래소</th><th>가격 USD</th><th>종류</th>
